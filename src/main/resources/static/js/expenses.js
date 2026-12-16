@@ -10,6 +10,7 @@ let _allExpenses = [];
 
 // Multi-select filter state (category / country), plus storeName passthrough from deep links.
 let _expFilters = { category: [], country: [], storeName: [] };
+let _expDateFilters = { startDate: '', endDate: '', createdDateFrom: '', createdDateTo: '' };
 
 async function renderExpenseList(app) {
     const dashData = await api('/api/dashboard');
@@ -45,17 +46,8 @@ async function renderExpenseList(app) {
         <div class="expense-filters-bar">
             <div class="exp-search-row">
                 <input type="text" class="form-control form-control-sm" id="expenseSearch" placeholder="Search expenses, items, stores..." onkeyup="debounceSearch()">
-                <button class="btn btn-outline btn-sm exp-more-filters-btn" id="expMoreFiltersBtn" onclick="toggleExpenseMoreFilters()">
-                    <i class="fa-solid fa-sliders"></i> <span id="expMoreFiltersLabel">More filters</span>
-                </button>
-            </div>
-            <div class="exp-extra-filters" id="expExtraFilters">
-                <input type="date" class="form-control form-control-sm" id="expFilterStartDate" onchange="loadExpenses()" title="Transaction date from">
-                <input type="date" class="form-control form-control-sm" id="expFilterEndDate" onchange="loadExpenses()" title="Transaction date to">
-                <input type="date" class="form-control form-control-sm" id="expFilterCreatedFrom" onchange="loadExpenses()" title="Created date from">
-                <input type="date" class="form-control form-control-sm" id="expFilterCreatedTo" onchange="loadExpenses()" title="Created date to">
-                <button class="btn btn-outline btn-sm" onclick="openExpenseFilterDialog()" title="Filter by category / country">
-                    <i class="fa-solid fa-filter"></i> Category / Country
+                <button class="btn btn-outline btn-sm exp-more-filters-btn" id="expMoreFiltersBtn" onclick="openExpenseFilterDialog()">
+                    <i class="fa-solid fa-sliders"></i> More Filters
                 </button>
             </div>
             <div class="hero-filter-badges" id="expFilterBadges"></div>
@@ -84,8 +76,8 @@ async function renderExpenseList(app) {
         </div>
     </div>`;
     _expensePage = 0;
-    _expMoreFiltersShown = false;
     _expFilters = { category: [], country: [], storeName: [] };
+    _expDateFilters = { startDate: '', endDate: '', createdDateFrom: '', createdDateTo: '' };
 
     // Pre-fill filters from URL hash params (e.g. #/expenses?startDate=...&category=...)
     const hashQuery = window.location.hash.split('?')[1];
@@ -95,30 +87,13 @@ async function renderExpenseList(app) {
             const searchEl = document.getElementById('expenseSearch');
             if (searchEl) searchEl.value = hp.get('search');
         }
-        const hasMoreFilters = hp.get('startDate') || hp.get('endDate') || hp.get('createdDateFrom')
-            || hp.get('createdDateTo') || hp.getAll('category').length || hp.getAll('country').length || hp.getAll('storeName').length;
-        if (hasMoreFilters) {
-            toggleExpenseMoreFilters();
-            if (hp.get('startDate')) {
-                const el = document.getElementById('expFilterStartDate');
-                if (el) el.value = hp.get('startDate');
-            }
-            if (hp.get('endDate')) {
-                const el = document.getElementById('expFilterEndDate');
-                if (el) el.value = hp.get('endDate');
-            }
-            if (hp.get('createdDateFrom')) {
-                const el = document.getElementById('expFilterCreatedFrom');
-                if (el) el.value = hp.get('createdDateFrom');
-            }
-            if (hp.get('createdDateTo')) {
-                const el = document.getElementById('expFilterCreatedTo');
-                if (el) el.value = hp.get('createdDateTo');
-            }
-            if (hp.getAll('category').length) _expFilters.category = hp.getAll('category');
-            if (hp.getAll('country').length) _expFilters.country = hp.getAll('country');
-            if (hp.getAll('storeName').length) _expFilters.storeName = hp.getAll('storeName');
-        }
+        _expDateFilters.startDate = hp.get('startDate') || '';
+        _expDateFilters.endDate = hp.get('endDate') || '';
+        _expDateFilters.createdDateFrom = hp.get('createdDateFrom') || '';
+        _expDateFilters.createdDateTo = hp.get('createdDateTo') || '';
+        if (hp.getAll('category').length) _expFilters.category = hp.getAll('category');
+        if (hp.getAll('country').length) _expFilters.country = hp.getAll('country');
+        if (hp.getAll('storeName').length) _expFilters.storeName = hp.getAll('storeName');
     }
 
     renderExpenseFilterBadges();
@@ -127,16 +102,6 @@ async function renderExpenseList(app) {
 
 let searchTimeout;
 function debounceSearch() { clearTimeout(searchTimeout); searchTimeout = setTimeout(() => { _expensePage = 0; loadExpenses(); }, 400); }
-
-let _expMoreFiltersShown = false;
-function toggleExpenseMoreFilters() {
-    if (_expMoreFiltersShown) return;
-    _expMoreFiltersShown = true;
-    const extra = document.getElementById('expExtraFilters');
-    const btn = document.getElementById('expMoreFiltersBtn');
-    if (extra) extra.classList.add('visible');
-    if (btn) btn.style.display = 'none';
-}
 
 function sortExpenses(field) {
     if (_expenseSortField === field) {
@@ -187,22 +152,7 @@ function getSortedExpenses() {
 }
 
 async function loadExpenses() {
-    const search = document.getElementById('expenseSearch')?.value || '';
-    const incDel = document.getElementById('showDeleted')?.checked || false;
-    const startDate = document.getElementById('expFilterStartDate')?.value || '';
-    const endDate = document.getElementById('expFilterEndDate')?.value || '';
-    const createdDateFrom = document.getElementById('expFilterCreatedFrom')?.value || '';
-    const createdDateTo = document.getElementById('expFilterCreatedTo')?.value || '';
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (incDel) params.set('includeDeleted', 'true');
-    if (startDate) params.set('startDate', startDate);
-    if (endDate) params.set('endDate', endDate);
-    if (createdDateFrom) params.set('createdDateFrom', createdDateFrom);
-    if (createdDateTo) params.set('createdDateTo', createdDateTo);
-    (_expFilters.category || []).forEach(c => params.append('category', c));
-    (_expFilters.country || []).forEach(c => params.append('country', c));
-    (_expFilters.storeName || []).forEach(s => params.append('storeName', s));
+    const params = collectExpenseQueryParams();
     const expenses = await api('/api/expenses?' + params.toString());
     if (!expenses || !Array.isArray(expenses)) return;
 
@@ -219,6 +169,47 @@ async function loadExpenses() {
 // ============================================
 // CATEGORY / COUNTRY FILTER DIALOG (multi-select)
 // ============================================
+function renderExpenseFilterCheckboxList(name, items, selected) {
+    if (!items || items.length === 0) {
+        return `<div class="filter-checkbox-list"><div class="filter-checkbox-empty">No options available</div></div>`;
+    }
+    const rows = items.map(v => `
+        <label class="filter-checkbox-item" data-filter-text="${esc(String(v).toLowerCase())}">
+            <input type="checkbox" name="${name}" value="${esc(v)}" ${selected.includes(v) ? 'checked' : ''}>
+            ${esc(v)}
+        </label>`).join('');
+    return `<div class="filter-checkbox-list" id="${name}List">${rows}</div>`;
+}
+
+function renderExpenseFilterCountryCheckboxList(name, codes, selected) {
+    if (!codes || codes.length === 0) {
+        return `<div class="filter-checkbox-list"><div class="filter-checkbox-empty">No options available</div></div>`;
+    }
+    const rows = codes.map(code => {
+        const label = getCountryName(code) || code;
+        const filterText = `${code} ${label}`.toLowerCase();
+        return `<label class="filter-checkbox-item" data-filter-text="${esc(filterText)}">
+            <input type="checkbox" name="${name}" value="${esc(code)}" ${selected.includes(code) ? 'checked' : ''}>
+            ${countryCodeToFlag(code)} ${esc(label)}
+        </label>`;
+    }).join('');
+    return `<div class="filter-checkbox-list" id="${name}List">${rows}</div>`;
+}
+
+function filterExpenseFilterOptions(listName, query) {
+    const listEl = document.getElementById(`${listName}List`);
+    if (!listEl) return;
+    const needle = String(query || '').trim().toLowerCase();
+    listEl.querySelectorAll('.filter-checkbox-item').forEach(row => {
+        const text = row.dataset.filterText || row.textContent.toLowerCase();
+        row.style.display = !needle || text.includes(needle) ? '' : 'none';
+    });
+}
+
+function readExpenseFilterCheckboxes(name) {
+    return Array.from(document.querySelectorAll(`input[name="${name}"]:checked`)).map(cb => cb.value);
+}
+
 function openExpenseFilterDialog() {
     const existing = document.getElementById('expFilterDialog');
     if (existing) existing.remove();
@@ -239,12 +230,32 @@ function openExpenseFilterDialog() {
             </div>
             <div style="overflow-y:auto; flex:1; min-height:0; padding:0 1.5rem;">
                 <div class="form-group">
-                    <label>Category</label>
-                    ${_checkboxList('efCategory', cats, selCat)}
+                    <label>Transaction Date</label>
+                    <div class="expense-filter-date-range">
+                        <label>From<input type="date" class="form-control form-control-sm" id="efStartDate" value="${esc(_expDateFilters.startDate)}"></label>
+                        <label>To<input type="date" class="form-control form-control-sm" id="efEndDate" value="${esc(_expDateFilters.endDate)}"></label>
+                    </div>
                 </div>
                 <div class="form-group">
-                    <label>Country</label>
-                    ${_checkboxListCountries('efCountry', countryCodes, selCountry)}
+                    <label>Creation Date</label>
+                    <div class="expense-filter-date-range">
+                        <label>From<input type="date" class="form-control form-control-sm" id="efCreatedFrom" value="${esc(_expDateFilters.createdDateFrom)}"></label>
+                        <label>To<input type="date" class="form-control form-control-sm" id="efCreatedTo" value="${esc(_expDateFilters.createdDateTo)}"></label>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <div class="expense-filter-heading-row">
+                        <label>Category</label>
+                        <input type="text" class="form-control form-control-sm expense-filter-search" placeholder="Search" oninput="filterExpenseFilterOptions('efCategory', this.value)">
+                    </div>
+                    ${renderExpenseFilterCheckboxList('efCategory', cats, selCat)}
+                </div>
+                <div class="form-group">
+                    <div class="expense-filter-heading-row">
+                        <label>Country</label>
+                        <input type="text" class="form-control form-control-sm expense-filter-search" placeholder="Search" oninput="filterExpenseFilterOptions('efCountry', this.value)">
+                    </div>
+                    ${renderExpenseFilterCountryCheckboxList('efCountry', countryCodes, selCountry)}
                 </div>
             </div>
             <div style="display:flex; gap:0.5rem; padding:1rem 1.5rem; flex-shrink:0; border-top:1px solid var(--border-color); background:var(--bg-card);">
@@ -263,8 +274,14 @@ function closeExpenseFilterDialog() {
 }
 
 function saveExpenseFilters() {
-    const cats = _readCheckboxes('efCategory');
-    const countries = _readCheckboxes('efCountry');
+    const cats = readExpenseFilterCheckboxes('efCategory');
+    const countries = readExpenseFilterCheckboxes('efCountry');
+    _expDateFilters = {
+        startDate: document.getElementById('efStartDate')?.value || '',
+        endDate: document.getElementById('efEndDate')?.value || '',
+        createdDateFrom: document.getElementById('efCreatedFrom')?.value || '',
+        createdDateTo: document.getElementById('efCreatedTo')?.value || ''
+    };
     _expFilters.category = cats;
     _expFilters.country = countries;
     closeExpenseFilterDialog();
@@ -275,6 +292,7 @@ function saveExpenseFilters() {
 
 function clearExpenseFilters() {
     _expFilters = { category: [], country: [], storeName: [] };
+    _expDateFilters = { startDate: '', endDate: '', createdDateFrom: '', createdDateTo: '' };
     closeExpenseFilterDialog();
     renderExpenseFilterBadges();
     _expensePage = 0;
@@ -282,6 +300,13 @@ function clearExpenseFilters() {
 }
 
 function removeExpenseFilterValue(key, value) {
+    if (Object.hasOwn(_expDateFilters, key)) {
+        _expDateFilters[key] = '';
+        renderExpenseFilterBadges();
+        _expensePage = 0;
+        loadExpenses();
+        return;
+    }
     const arr = _expFilters[key] || [];
     _expFilters[key] = arr.filter(v => v !== value);
     renderExpenseFilterBadges();
@@ -296,6 +321,10 @@ function renderExpenseFilterBadges() {
     (_expFilters.category || []).forEach(v => badges.push({ key: 'category', label: 'Category', value: v }));
     (_expFilters.country || []).forEach(v => badges.push({ key: 'country', label: 'Country', value: v, display: getCountryName(v) || v }));
     (_expFilters.storeName || []).forEach(v => badges.push({ key: 'storeName', label: 'Store', value: v }));
+    if (_expDateFilters.startDate) badges.push({ key: 'startDate', label: 'Transaction from', value: _expDateFilters.startDate });
+    if (_expDateFilters.endDate) badges.push({ key: 'endDate', label: 'Transaction to', value: _expDateFilters.endDate });
+    if (_expDateFilters.createdDateFrom) badges.push({ key: 'createdDateFrom', label: 'Created from', value: _expDateFilters.createdDateFrom });
+    if (_expDateFilters.createdDateTo) badges.push({ key: 'createdDateTo', label: 'Created to', value: _expDateFilters.createdDateTo });
     el.innerHTML = badges.map(b =>
         `<span class="filter-badge">${b.label}: <strong>${esc(b.display || b.value)}</strong>
             <button class="filter-badge-x" onclick="removeExpenseFilterValue('${b.key}','${esc(b.value)}')">&times;</button>
@@ -316,13 +345,16 @@ function renderExpenseTable() {
     tbody.innerHTML = page.map(e => {
         const isFailed = e.status === 'FAILED';
         const failTitle = isFailed && e.notes ? esc(e.notes).replace(/"/g, '&quot;') : '';
+        const expenseHref = `#/expenses/${e.urlId}`;
+        const dateLabel = e.transactionDatetime ? new Date(e.transactionDatetime).toLocaleDateString() : '-';
+        const descriptionLabel = e.displayName || e.category || '-';
         let rows = `
         <tr class="${e.deleted ? 'deleted' : ''} expense-row ${isFailed ? 'row-failed' : ''}"
-            onclick="navigate('#/expenses/${e.urlId}')"
+            onclick="navigate('${expenseHref}')"
             ${isFailed ? `title="${failTitle}"` : ''}>
-            <td class="td-status">${statusBadge(e.status, e.category, e.storeName, e.storeWebsite)}</td>
-            <td>${e.transactionDatetime ? new Date(e.transactionDatetime).toLocaleDateString() : '-'}</td>
-            <td class="td-description">${e.displayName || e.category || '-'}</td>
+            <td class="td-status">${statusBadge(e.status, e.category, e.storeName, e.storeWebsite, e.type)}</td>
+            <td><a class="expense-entry-link" href="${expenseHref}" onclick="event.stopPropagation()">${esc(dateLabel)}</a></td>
+            <td class="td-description"><a class="expense-entry-link" href="${expenseHref}" onclick="event.stopPropagation()">${esc(descriptionLabel)}</a></td>
             <td class="amount-primary">${e.amount != null ? Number(e.amount).toFixed(2) : '-'} ${e.currency || ''}</td>
             <td class="amount-secondary">${e.amountInBase != null ? Number(e.amountInBase).toFixed(2) + ' ' + (currentUser?.baseCurrency||'') : '-'}</td>
             <td class="td-actions" onclick="event.stopPropagation()">
@@ -372,7 +404,7 @@ function renderExpenseTable() {
             const date = e.transactionDatetime ? new Date(e.transactionDatetime).toLocaleDateString() : '-';
             return `<div class="expense-mobile-card ${e.deleted ? 'deleted' : ''} ${isFailed ? 'row-failed' : ''}" role="link" tabindex="0" onclick="navigate('#/expenses/${e.urlId}')" onkeydown="if(event.key==='Enter' || event.key===' '){ event.preventDefault(); navigate('#/expenses/${e.urlId}'); }" ${isFailed ? `title="${failTitle}"` : ''}>
                 <div class="expense-mobile-top">
-                    <span class="expense-mobile-icon">${statusBadge(e.status, e.category, e.storeName, e.storeWebsite)}</span>
+                    <span class="expense-mobile-icon">${statusBadge(e.status, e.category, e.storeName, e.storeWebsite, e.type)}</span>
                     <span class="expense-mobile-description">${esc(e.displayName || e.category || '-')}</span>
                     <span class="expense-mobile-amount">${amount}</span>
                 </div>
@@ -391,19 +423,20 @@ function renderExpenseTable() {
     renderPagination(totalPages);
 }
 
-function statusBadge(status, category, storeName, storeWebsite) {
+function statusBadge(status, category, storeName, storeWebsite, type) {
     switch(status) {
         case 'PROCESSING': return '<span class="status-dot status-processing" title="Processing"><i class="fa-solid fa-spinner fa-spin"></i></span>';
         case 'COMPLETED': {
-            if (storeWebsite && appConfig?.logoDevToken) {
-                const domain = getRootDomain(storeWebsite);
-                if (domain) {
-                    const label = esc(storeName || 'Store');
-                    return `<span class="status-dot status-completed" title="Completed · ${label}">
-                        <img class="status-inline-logo" data-fallback-selector=".status-fallback-icon" src="https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(appConfig.logoDevToken)}" alt="${label}">
-                        <i class="fa-solid fa-store status-fallback-icon" style="display:none"></i>
-                    </span>`;
-                }
+            if (String(type || '').toUpperCase() === 'DATA_IMPORT') {
+                return '<span class="status-dot status-completed" title="Completed · Data import"><i class="fa-solid fa-file-import"></i></span>';
+            }
+            const logoUrl = getLogoProxyUrlForWebsite(storeWebsite);
+            if (logoUrl) {
+                const label = esc(storeName || 'Store');
+                return `<span class="status-dot status-completed" title="Completed · ${label}">
+                    <img class="status-inline-logo" data-fallback-selector=".status-fallback-icon" src="${logoUrl}" alt="${label}">
+                    <i class="fa-solid fa-store status-fallback-icon" style="display:none"></i>
+                </span>`;
             }
             if (storeName) {
                 return `<span class="status-dot status-completed" title="Completed"><i class="fa-solid fa-store"></i></span>`;
@@ -484,22 +517,54 @@ async function retryExpense(id) {
     loadExpenses();
 }
 async function exportExpenses(format) {
-    const search = document.getElementById('expenseSearch')?.value || '';
-    const params = new URLSearchParams({ format });
-    if (search) params.set('search', search);
-    if (format === 'csv') {
-        const res = await fetch('/api/expenses/export?' + params.toString(), { credentials: 'include' });
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = 'expenses.csv'; a.click();
-        URL.revokeObjectURL(url);
-    } else {
-        const data = await api('/api/expenses/export?' + params.toString());
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = 'expenses.json'; a.click();
-        URL.revokeObjectURL(url);
+    const normalizedFormat = String(format || 'json').toLowerCase();
+    if (!['csv', 'json'].includes(normalizedFormat)) {
+        toast('Unsupported export format', 'error');
+        return;
     }
-    toast(`Exported as ${format.toUpperCase()}`, 'success');
+
+    const params = collectExpenseQueryParams();
+    params.set('format', normalizedFormat);
+
+    try {
+        const res = await fetch('/api/expenses/export?' + params.toString(), {
+            credentials: 'include',
+            headers: { Accept: normalizedFormat === 'csv' ? 'text/csv' : 'application/json' }
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(errText || `Export failed (${res.status})`);
+        }
+
+        const blob = await res.blob();
+        const extension = normalizedFormat === 'csv' ? 'csv' : 'json';
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `expenses.${extension}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast(`Exported as ${normalizedFormat.toUpperCase()}`, 'success');
+    } catch (e) {
+        toast(e?.message || `Failed to export as ${normalizedFormat.toUpperCase()}`, 'error');
+    }
+}
+
+function collectExpenseQueryParams() {
+    const search = document.getElementById('expenseSearch')?.value || '';
+    const incDel = document.getElementById('showDeleted')?.checked || false;
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (incDel) params.set('includeDeleted', 'true');
+    if (_expDateFilters.startDate) params.set('startDate', _expDateFilters.startDate);
+    if (_expDateFilters.endDate) params.set('endDate', _expDateFilters.endDate);
+    if (_expDateFilters.createdDateFrom) params.set('createdDateFrom', _expDateFilters.createdDateFrom);
+    if (_expDateFilters.createdDateTo) params.set('createdDateTo', _expDateFilters.createdDateTo);
+    (_expFilters.category || []).forEach(c => params.append('category', c));
+    (_expFilters.country || []).forEach(c => params.append('country', c));
+    (_expFilters.storeName || []).forEach(s => params.append('storeName', s));
+    return params;
 }
 

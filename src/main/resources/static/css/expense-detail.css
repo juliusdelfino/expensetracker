@@ -426,6 +426,25 @@
     justify-content: center;
     color: var(--text-light);
 }
+.similar-expense-thumb-wrap {
+    position: relative;
+}
+.similar-expense-receipt-thumb {
+    display: block;
+}
+.similar-expense-thumb-hidden {
+    display: none;
+}
+.similar-expense-thumb-logo {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: 6px;
+    padding: 0.4rem;
+}
+.similar-expense-thumb-category-icon {
+    font-size: 1.15rem;
+}
 .similar-expense-store {
     margin-top: 0.45rem;
     font-size: 0.82rem;

@@ -299,14 +299,14 @@ function renderOwnerSharePanel(expenseUrlId, shareStatus) {
     </div>`;
 }
 
-function renderReceiptDetailsHeader(expenseId, isOwner, showScanToggle = false, isPdf = false) {
+function renderReceiptDetailsHeader(expenseId, isOwner, showScanToggle = false, isPdf = false, isProcessing) {
     return `<div class="card-title-row">
         <h3 class="card-title"><i class="fa-solid fa-receipt"></i> Receipt Details</h3>
         <div class="receipt-header-actions">
             ${showScanToggle ? `<button class="btn btn-outline btn-sm receipt-scan-toggle-btn" onclick="toggleScannedReceipt()">
                 <i class="fa-solid fa-${isPdf ? 'file-pdf' : 'image'}"></i> View Scan
             </button>` : ''}
-            ${isOwner ? `<div class="action-menu-wrap" id="receiptSectionMenuWrap">
+            ${isOwner && !isProcessing ? `<div class="action-menu-wrap" id="receiptSectionMenuWrap">
                 <button class="btn btn-outline btn-sm btn-icon" onclick="toggleReceiptSectionMenu()" title="Receipt actions"><i class="fa-solid fa-ellipsis-vertical"></i></button>
                 <div class="action-dropdown" id="receiptSectionMenuDropdown" style="display:none;">
                     <button class="action-dropdown-item" onclick="closeReceiptSectionMenu(); openChangeStoreDialog('${expenseId}')"><i class="fa-solid fa-store"></i> Update Store</button>
@@ -336,10 +336,17 @@ function renderSimilarExpensesSection(similar, options = {}) {
         <h3 class="card-title"><i class="fa-solid fa-clone"></i> Similar Expenses</h3>
         ${safe.length === 0 ? '<p class="receipt-section-empty">No similar expenses found.</p>' : `<div class="similar-expenses-row">${safe.map(exp => {
             const href = options.shared ? `#/shared/${exp.urlId || ''}` : `#/expenses/${exp.urlId || ''}`;
-            const hasImage = !!exp.imagePath;
-            const thumb = hasImage
-                ? `<img src="${getReceiptUrl(exp.imagePath, options)}" alt="Receipt preview" class="similar-expense-thumb">`
-                : `<div class="similar-expense-thumb similar-expense-thumb-placeholder"><i class="fa-solid fa-receipt"></i></div>`;
+            const imagePath = exp.imagePath || '';
+            const isPdf = /\.pdf$/i.test(imagePath.split('?')[0] || '');
+            const receiptThumbUrl = imagePath && !isPdf ? getReceiptUrl(imagePath, options) : '';
+            const logoUrl = getLogoProxyUrlForWebsite(exp.storeWebsite);
+            const thumb = `
+                <div class="similar-expense-thumb-wrap">
+                    ${receiptThumbUrl ? `<img src="${receiptThumbUrl}" alt="Receipt preview" class="similar-expense-thumb similar-expense-receipt-thumb" onerror="handleSimilarExpenseReceiptError(this)">` : ''}
+                    <div class="similar-expense-thumb similar-expense-thumb-placeholder${receiptThumbUrl ? ' similar-expense-thumb-hidden' : ''}" data-logo-src="${esc(logoUrl)}" data-category-icon="${esc(categoryIcon(exp.category))}">
+                        <i class="fa-solid fa-${categoryIcon(exp.category)} similar-expense-thumb-category-icon"></i>
+                    </div>
+                </div>`;
             return `<a class="similar-expense-card" href="${href}">
                 ${thumb}
                 <div class="similar-expense-store" title="${esc(exp.storeName || 'Store')}">${esc(exp.storeName || 'Store')}</div>
@@ -348,6 +355,39 @@ function renderSimilarExpensesSection(similar, options = {}) {
             </a>`;
         }).join('')}</div>`}
     </div>`;
+}
+
+function handleSimilarExpenseReceiptError(imgEl) {
+    if (!imgEl) return;
+    imgEl.style.display = 'none';
+    const wrap = imgEl.parentElement;
+    const placeholder = wrap?.querySelector('.similar-expense-thumb-placeholder');
+    if (placeholder) placeholder.classList.remove('similar-expense-thumb-hidden');
+}
+
+function initSimilarExpenseThumbs() {
+    document.querySelectorAll('.similar-expense-thumb-placeholder').forEach(placeholder => {
+        if (placeholder.dataset.initialized === 'true') return;
+        placeholder.dataset.initialized = 'true';
+
+        const categoryIconEl = placeholder.querySelector('.similar-expense-thumb-category-icon');
+        const logoSrc = placeholder.dataset.logoSrc || '';
+        if (!logoSrc) {
+            if (categoryIconEl) categoryIconEl.style.display = 'inline-block';
+            return;
+        }
+
+        if (categoryIconEl) categoryIconEl.style.display = 'none';
+        const logoImg = document.createElement('img');
+        logoImg.src = logoSrc;
+        logoImg.alt = 'Store logo';
+        logoImg.className = 'similar-expense-thumb-logo';
+        logoImg.addEventListener('error', () => {
+            logoImg.remove();
+            if (categoryIconEl) categoryIconEl.style.display = 'inline-block';
+        }, { once: true });
+        placeholder.prepend(logoImg);
+    });
 }
 
 function openDateTimePicker(displayId, pickerId) {
@@ -481,8 +521,8 @@ async function renderExpenseDetail(app, id, options = {}) {
                     <div class="action-dropdown" id="actionDropdown" style="display:none;">
                         ${isOwner && isReceiptScan && !isProcessing ? `<button class="action-dropdown-item" onclick="toggleActionMenu(); retryExpenseWithConfirm('${e.urlId}', '${e.status}')"><i class="fa-solid fa-rotate"></i> Retry Scan</button>` : ''}
                         ${isOwner && !isProcessing ? `<button class="action-dropdown-item" onclick="toggleActionMenu(); openShareMenu('${e.urlId}', document.getElementById('actionMenuWrap'))"><i class="fa-solid fa-share-nodes"></i> Share</button>` : ''}
-                        ${isOwner && !isProcessing ? `<button class="action-dropdown-item" onclick="toggleActionMenu(); duplicateExpense('${e.urlId}')"><i class="fa-solid fa-copy"></i> Duplicate</button>` : ''}
-                        ${isOwner ? `<button class="action-dropdown-item action-dropdown-danger" onclick="toggleActionMenu(); deleteExpense('${e.urlId}'); navigate('#/expenses')"><i class="fa-solid fa-trash"></i> Delete</button>` : ''}
+                        ${isOwner && !isProcessing ? `<button class="action-dropdown-item" onclick="toggleActionMenu(); duplicateExpenseFromDetail('${e.urlId}')"><i class="fa-solid fa-copy"></i> Duplicate</button>` : ''}
+                        ${isOwner ? `<button class="action-dropdown-item action-dropdown-danger" onclick="toggleActionMenu(); deleteExpenseFromDetail('${e.urlId}')"><i class="fa-solid fa-trash"></i> Delete</button>` : ''}
                     </div>
                 </div>
             </div>
@@ -502,7 +542,7 @@ async function renderExpenseDetail(app, id, options = {}) {
         const isPdf = ext === 'pdf';
         html += `<div class="side-by-side">
             <div class="card receipt-details-card">
-                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf)}
+                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf, isProcessing)}
                 <div style="text-align:center; padding:2rem 1rem;">
                     <i class="fa-solid fa-spinner fa-spin" style="font-size:2.5rem; color:var(--primary)"></i>
                     <p style="margin-top:1rem; color:var(--text-light)">Processing receipt...<br>This may take less than a minute.</p>
@@ -564,7 +604,7 @@ async function renderExpenseDetail(app, id, options = {}) {
         const isPdf = ext === 'pdf';
         html += `<div class="side-by-side">
             <div class="card receipt-details-card">
-                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf)}
+                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf, isProcessing)}
                 ${renderReceiptView(e, items, store, id, isOwner)}
             </div>
             <div class="card scanned-receipt-card">
@@ -585,7 +625,7 @@ async function renderExpenseDetail(app, id, options = {}) {
         </div>`;
     } else {
         html += `<div class="card">
-            ${renderReceiptDetailsHeader(id, isOwner, false, false)}
+            ${renderReceiptDetailsHeader(id, isOwner, false, false, isProcessing)}
             ${renderReceiptView(e, items, store, id, isOwner)}
         </div>`;
     }
@@ -623,7 +663,7 @@ async function renderExpenseDetail(app, id, options = {}) {
                 <div class="other-detail-row">
                     <span class="other-detail-label">Type</span>
                     <span class="badge badge-${isReceiptScan ? 'scan' : 'manual'}">
-                        <i class="fa-solid fa-${isReceiptScan ? 'camera' : (isChatbot ? 'robot' : 'pen')}"></i> ${isReceiptScan ? 'Receipt Scan' : (isChatbot ? 'Chatbot' : 'Manual')}
+                        <i class="fa-solid fa-${isReceiptScan ? 'camera' : (isChatbot ? 'robot' : (expenseType === 'DATA_IMPORT' ? 'file-import' : 'pen'))}"></i> ${isReceiptScan ? 'Receipt Scan' : (isChatbot ? 'Chatbot' : (expenseType === 'DATA_IMPORT' ? 'Data Import' : 'Manual'))}
                     </span>
                 </div>
                 ${e.scannedAt ? `<div class="other-detail-row">
@@ -653,6 +693,7 @@ async function renderExpenseDetail(app, id, options = {}) {
 
     html += '</div>';
     app.innerHTML = html;
+    initSimilarExpenseThumbs();
 
     const editForm = document.getElementById('expenseEditForm');
     if (editForm) {
@@ -683,13 +724,25 @@ async function renderExpenseDetail(app, id, options = {}) {
         renderTags('eTagsContainer', 'eTagInput', window._editTags);
     }
 
-    initStoreOtherDetailsMap(store);
+    await initStoreOtherDetailsMap(store);
     initReceiptZoom();
 }
 
-function initStoreOtherDetailsMap(store) {
+async function initStoreOtherDetailsMap(store) {
     const mapEl = document.getElementById('storeOtherDetailsMap');
     if (!mapEl) return;
+
+    try {
+        await ensureLeafletLoaded();
+    } catch (e) {
+        toast('Map failed to load. Please try again.', 'error');
+        return;
+    }
+    const leaflet = window.L;
+    if (!leaflet) {
+        toast('Map library is unavailable.', 'error');
+        return;
+    }
 
     if (window._storeOtherDetailsMap) {
         try { window._storeOtherDetailsMap.remove(); } catch(e) {}
@@ -702,13 +755,13 @@ function initStoreOtherDetailsMap(store) {
     const zoom = hasCoords ? 15 : 2;
     const name = store?.name || 'Store';
 
-    window._storeOtherDetailsMap = L.map('storeOtherDetailsMap', { scrollWheelZoom: false, dragging: true, zoomControl: true }).setView([lat, lng], zoom);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    window._storeOtherDetailsMap = leaflet.map('storeOtherDetailsMap', { scrollWheelZoom: false, dragging: true, zoomControl: true }).setView([lat, lng], zoom);
+    leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '\u00a9 OpenStreetMap'
     }).addTo(window._storeOtherDetailsMap);
 
     if (hasCoords) {
-        const marker = L.marker([lat, lng]).addTo(window._storeOtherDetailsMap);
+        const marker = leaflet.marker([lat, lng]).addTo(window._storeOtherDetailsMap);
         marker.bindTooltip(name, { permanent: true, direction: 'top', offset: [0, -10] });
         marker.on('click', function() {
             window.open(`https://www.google.com/maps?q=${lat},${lng}`, '_blank');
@@ -833,14 +886,11 @@ function renderReceiptView(e, items, store, id, isOwner) {
     // Store header
     html += `<div class="receipt-store-section">`;
     if (storeName) {
-        // Logo: show only if the store has a website and a logo.dev token is configured
-        if (website && appConfig.logoDevToken) {
-            const domain = getRootDomain(website);
-            if (domain) {
-                html += `<img id="storeFavicon" src="https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(appConfig.logoDevToken)}"
-                    alt="" class="receipt-store-favicon" style="display:none;"
-                    onload="checkFaviconDefault(this)" onerror="this.style.display='none'">`;
-            }
+        const storeLogoUrl = getLogoProxyUrlForWebsite(website);
+        if (storeLogoUrl) {
+            html += `<img id="storeFavicon" src="${storeLogoUrl}"
+                alt="" class="receipt-store-favicon" style="display:none;"
+                onload="checkFaviconDefault(this)" onerror="this.style.display='none'">`;
         }
         html += `<div class="receipt-store-name">${esc(storeName)}</div>`;
         if (addressStr) html += `<button type="button" class="receipt-store-address receipt-map-link" onclick="scrollToStoreMapFromReceiptAddress()" title="Show store location map">${esc(addressStr)}</button>`;
@@ -1055,3 +1105,27 @@ async function retryExpenseWithConfirm(id, status) {
     toast('Retry initiated. Refreshing in a moment...', 'info');
     setTimeout(() => renderExpenseDetail(document.getElementById('app'), id), 1500);
 }
+
+async function duplicateExpenseFromDetail(id) {
+    const copy = await api(`/api/expenses/${id}/duplicate`, { method: 'POST' });
+    if (copy && copy.urlId) {
+        toast('Expense duplicated', 'success');
+        navigate(`#/expenses/${copy.urlId}`);
+    }
+}
+
+async function deleteExpenseFromDetail(id) {
+    if (!confirm('Delete this expense?')) return;
+    await api(`/api/expenses/${id}`, { method: 'DELETE' });
+    toast('Expense deleted', 'success');
+    navigate('#/expenses');
+}
+
+async function deleteExpense(id) {
+    return deleteExpenseFromDetail(id);
+}
+
+async function duplicateExpense(id) {
+    return duplicateExpenseFromDetail(id);
+}
+

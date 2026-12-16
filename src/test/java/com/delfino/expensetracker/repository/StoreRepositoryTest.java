@@ -3,6 +3,7 @@ package com.delfino.expensetracker.repository;
 import com.delfino.expensetracker.BaseControllerTest;
 import com.delfino.expensetracker.model.Store;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.Optional;
 
@@ -23,13 +24,13 @@ class StoreRepositoryTest extends BaseControllerTest {
         store.setPostalCode("123456");
         storeRepository.save(store);
 
-        Optional<Store> match = storeRepository.findMatchingStore(
+        Optional<Store> match = storeRepository.findMatchingStores(
                 user.getId(),
                 "Coffee House",
                 "123 Main St",
                 "",
                 "SG",
-                "123456");
+                "123456", PageRequest.of(0, 1)).stream().findFirst();
 
         assertThat(match.get().getId()).isEqualTo(store.getId());
     }
@@ -47,13 +48,13 @@ class StoreRepositoryTest extends BaseControllerTest {
         exactCity.setPostalCode("654321");
         storeRepository.save(exactCity);
 
-        Optional<Store> match = storeRepository.findMatchingStore(
+        Optional<Store> match = storeRepository.findMatchingStores(
                 user.getId(),
                 "Market One",
                 "88 Side Rd",
                 "Singapore",
                 "SG",
-                "654321");
+                "654321", PageRequest.of(0, 1)).stream().findFirst();
 
         assertThat(match.get().getId()).isEqualTo(exactCity.getId());
         assertThat(match.get().getCity()).isEqualTo(exactCity.getCity());

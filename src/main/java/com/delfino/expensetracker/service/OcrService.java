@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -460,8 +461,8 @@ public class OcrService {
                 log.warn("Truncated OCR store fields for expense {}: {}", expenseId, storeTruncated);
             }
 
-            Optional<Store> existingStore = storeRepository.findMatchingStore(
-                    expense.getUserId(), sName, sAddress, sCity, sCountry, sPostal);
+            Optional<Store> existingStore = storeRepository.findMatchingStores(
+                    expense.getUserId(), sName, sAddress, sCity, sCountry, sPostal, PageRequest.of(0, 1)).stream().findFirst();
 
             if (existingStore.isPresent()) {
                 expense.setStoreId(existingStore.get().getId());
@@ -489,7 +490,8 @@ public class OcrService {
         expenseRepository.findById(expenseId).ifPresent(expense -> {
             expense.setStatus(ExpenseStatus.FAILED);
             expense.setUpdatedAt(LocalDateTime.now());
-            expense.setNotes(e.toString());
+            String notes = e.toString();
+            expense.setNotes(notes.substring(0, Math.min(notes.length(), 500)));
             expenseRepository.save(expense);
         });
     }

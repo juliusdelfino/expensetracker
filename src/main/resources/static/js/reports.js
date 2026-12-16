@@ -688,11 +688,11 @@ function renderReportExpensesMobileList(expenses) {
 }
 
 function getReportExpenseIconHtml(expense) {
-    if (expense?.storeWebsite && appConfig?.logoDevToken) {
-        const domain = getRootDomain(expense.storeWebsite);
-        if (domain) {
+    if (expense?.storeWebsite) {
+        const logoUrl = getLogoProxyUrlForWebsite(expense.storeWebsite);
+        if (logoUrl) {
             const label = esc(expense.storeName || expense.locationLabel || 'Store');
-            return `<img class="status-inline-logo" src="https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(appConfig.logoDevToken)}" alt="${label}" title="${label}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block'">
+            return `<img class="status-inline-logo" src="${logoUrl}" alt="${label}" title="${label}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block'">
                     <i class="fa-solid fa-store status-fallback-icon" style="display:none"></i>`;
         }
     }

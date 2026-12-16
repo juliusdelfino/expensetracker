@@ -13,7 +13,7 @@ class ConfigControllerTest extends BaseControllerTest {
     void config_exposesPublicFrontendSharingDefaults() throws Exception {
         mockMvc.perform(get("/api/config"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.logoDevToken").exists())
+                .andExpect(jsonPath("$.logoDevToken").doesNotExist())
                 .andExpect(jsonPath("$.sharingDefaultTtlDays").value(30));
     }
 }

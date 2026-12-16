@@ -16,6 +16,7 @@ import com.delfino.expensetracker.dto.expense.SimilarExpenseResponse;
 import com.delfino.expensetracker.dto.expense.StoreRequest;
 import com.delfino.expensetracker.model.Expense;
 import com.delfino.expensetracker.model.ExpenseItem;
+import com.delfino.expensetracker.model.ExpenseType;
 import com.delfino.expensetracker.model.Store;
 import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
@@ -226,7 +227,9 @@ public class ExpenseController {
                             e.getUrlId(),
                             e.getImagePath(),
                             s != null ? s.getName() : null,
+                            s != null ? s.getWebsite() : null,
                             formatStoreAddress(s),
+                            e.getCategory(),
                             e.getAmount(),
                             e.getCurrency(),
                             e.getTransactionDatetime());
@@ -246,6 +249,30 @@ public class ExpenseController {
         Expense expense = toExpense(request);
         Expense saved = expenseService.createManualExpense(expense, userId);
         return ResponseEntity.ok(saved);
+    }
+
+    @PostMapping("/manual/import")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<?> createImportedManual(@RequestBody @Valid ExpenseRequest request, UserToken userToken) {
+        long userId = userToken.getUserId();
+        if (!expenseService.canCreateDataImport(userId)) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Daily data import limit reached (50 expenses). Please try again tomorrow."));
+        }
+        if (!supportedCurrencyService.isSupported(request.getCurrency())) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Unsupported currency: " + request.getCurrency()));
+        }
+        request.setCurrency(request.getCurrency().toUpperCase());
+        Expense expense = toExpense(request);
+        expense.setType(ExpenseType.DATA_IMPORT);
+        try {
+            Expense saved = expenseService.createManualExpense(expense, userId);
+            return ResponseEntity.ok(saved);
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("Daily data import limit reached")) {
+                return ResponseEntity.badRequest().body(new ErrorResponse(e.getMessage()));
+            }
+            throw e;
+        }
     }
 
     @PostMapping("/scan")
@@ -392,19 +419,71 @@ public class ExpenseController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<?> export(@RequestParam(defaultValue = "json") String format,
                                     @RequestParam(required = false) String search,
+                                    @RequestParam(required = false, defaultValue = "false") boolean includeDeleted,
+                                    @RequestParam(required = false) String startDate,
+                                    @RequestParam(required = false) String endDate,
+                                    @RequestParam(required = false) String createdDateFrom,
+                                    @RequestParam(required = false) String createdDateTo,
+                                    @RequestParam(required = false) List<String> category,
+                                    @RequestParam(required = false) List<String> country,
+                                    @RequestParam(required = false) List<String> storeName,
                                     UserToken userToken) {
         long userId = userToken.getUserId();
         if (search != null) search = search.trim();
-        List<Expense> expenses = expenseService.search(userId, search, false);
+        List<Expense> expenses = expenseService.search(userId, search, includeDeleted);
+
+        expenses = filterByDateRange(expenses, startDate, endDate);
+        expenses = filterByCreatedDateRange(expenses, createdDateFrom, createdDateTo);
+
+        List<String> categories = nonBlank(category);
+        if (!categories.isEmpty()) {
+            expenses = expenses.stream()
+                    .filter(e -> categories.stream().anyMatch(c -> c.equalsIgnoreCase(e.getCategory())))
+                    .toList();
+        }
+
+        Map<Long, Store> storeMap = expenseService.getStoreMapForUser(userId);
+
+        List<String> countries = nonBlank(country);
+        if (!countries.isEmpty()) {
+            expenses = filterByCountry(expenses, countries, storeMap);
+        }
+
+        List<String> storeNames = nonBlank(storeName);
+        if (!storeNames.isEmpty()) {
+            expenses = expenses.stream()
+                    .filter(e -> {
+                        if (e.getStoreId() == null) return false;
+                        Store s = storeMap.get(e.getStoreId());
+                        if (s == null || s.getName() == null) return false;
+                        String sn = s.getName().toLowerCase();
+                        return storeNames.stream().anyMatch(n -> sn.contains(n.toLowerCase()));
+                    }).toList();
+        }
+
+        expenses = new ArrayList<>(expenses);
+        expenses.sort((a, b) -> {
+            if (a.getTransactionDatetime() == null && b.getTransactionDatetime() == null) return 0;
+            if (a.getTransactionDatetime() == null) return 1;
+            if (b.getTransactionDatetime() == null) return -1;
+            return b.getTransactionDatetime().compareTo(a.getTransactionDatetime());
+        });
 
         // Batch-load items for all expenses in one query
         Map<Long, List<ExpenseItem>> itemsByExpense = expenseService.getItemsByExpenseId(expenses);
 
         if ("csv".equalsIgnoreCase(format)) {
             StringBuilder csv = new StringBuilder();
-            csv.append("ID,Date,Amount,Currency,AmountInBase,Category,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
+            csv.append("ID,Date,Amount,Currency,AmountInBase,Category,StoreName,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
             for (Expense e : expenses) {
                 List<ExpenseItem> items = itemsByExpense.getOrDefault(e.getId(), List.of());
+                String resolvedStoreName = "";
+                if (e.getStoreId() != null) {
+                    Store resolvedStore = storeMap.get(e.getStoreId());
+                    if (resolvedStore != null && resolvedStore.getName() != null) {
+                        resolvedStoreName = resolvedStore.getName();
+                    }
+                }
                 String itemsSummary = items.isEmpty() ? "" :
                         items.stream()
                                 .map(i -> escapeCsv(i.getItemName()) + "(" + i.getQuantity() + "×" + i.getUnitPrice() + ")")
@@ -417,6 +496,7 @@ public class ExpenseController {
                         e.getCurrency() != null ? e.getCurrency() : "",
                         e.getAmountInBase() != null ? e.getAmountInBase().toPlainString() : "",
                         escapeCsv(e.getCategory()),
+                        escapeCsv(resolvedStoreName),
                         escapeCsv(e.getReceiptNumber()),
                         e.getType() != null ? e.getType().name() : "",
                         e.getStatus() != null ? e.getStatus().name() : "",
@@ -433,7 +513,11 @@ public class ExpenseController {
         // JSON: return safe DTOs (no internal IDs) with items embedded
         List<ExpenseExportDto> dtos = expenses.stream()
                 .map(e -> ExpenseExportDto.fromWithItems(
-                        e, itemsByExpense.getOrDefault(e.getId(), List.of())))
+                        e,
+                        itemsByExpense.getOrDefault(e.getId(), List.of()),
+                        e.getStoreId() != null && storeMap.get(e.getStoreId()) != null
+                                ? storeMap.get(e.getStoreId()).getName()
+                                : null))
                 .toList();
         return ResponseEntity.ok(dtos);
     }
