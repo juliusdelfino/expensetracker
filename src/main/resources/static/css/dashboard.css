@@ -320,7 +320,6 @@
 .expense-filters-bar input[type="text"] { flex: 2; min-width: 180px; }
 .expense-filters-bar input[type="date"] { flex: 1; min-width: 130px; }
 .expense-filters-bar select { flex: 1; min-width: 130px; }
-.exp-extra-filters button { flex: 1; min-width: 160px; white-space: nowrap; }
 
 /* ===================== EXPENSE TABLE ===================== */
 .expense-table { width: 100%; border-collapse: collapse; }
@@ -579,7 +578,7 @@
     font-weight: 500;
 }
 
-/* ===================== MOBILE EXPENSE FILTERS TOGGLE ===================== */
+/* ===================== EXPENSE SEARCH / FILTER CONTROL ROW ===================== */
 .exp-search-row {
     display: flex;
     gap: 0.4rem;
@@ -588,15 +587,6 @@
 }
 .exp-search-row input { flex: 1; }
 .exp-more-filters-btn { white-space: nowrap; flex-shrink: 0; }
-.exp-extra-filters {
-    display: none;
-    width: 100%;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-}
-.exp-extra-filters.visible { display: flex; }
-.exp-extra-filters input[type="date"] { flex: 1; min-width: 130px; }
-.exp-extra-filters select { flex: 1; min-width: 130px; }
 
 /* ===================== STORE READ-ONLY DISPLAY ===================== */
 /* Clickable rank names in top shops / top items */

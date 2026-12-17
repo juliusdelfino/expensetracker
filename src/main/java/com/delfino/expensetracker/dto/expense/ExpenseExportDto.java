@@ -25,6 +25,7 @@ public record ExpenseExportDto(
         BigDecimal exchangeRate,
         String receiptNumber,
         String category,
+        String storeName,
         List<String> tags,
         String notes,
         ExpenseStatus status,
@@ -36,11 +37,11 @@ public record ExpenseExportDto(
 ) {
     /** Build DTO without items (e.g. for list exports where items aren't loaded). */
     public static ExpenseExportDto from(Expense e) {
-        return fromWithItems(e, List.of());
+        return fromWithItems(e, List.of(), null);
     }
 
-    /** Build DTO with pre-loaded items. */
-    public static ExpenseExportDto fromWithItems(Expense e, List<ExpenseItem> expenseItems) {
+    /** Build DTO with pre-loaded items and an optional resolved store name. */
+    public static ExpenseExportDto fromWithItems(Expense e, List<ExpenseItem> expenseItems, String storeName) {
         List<ExpenseItemExportDto> itemDtos = expenseItems == null || expenseItems.isEmpty()
                 ? null
                 : expenseItems.stream().map(ExpenseItemExportDto::from).toList();
@@ -54,6 +55,7 @@ public record ExpenseExportDto(
                 e.getExchangeRate(),
                 e.getReceiptNumber(),
                 e.getCategory(),
+                storeName,
                 e.getTags() != null && !e.getTags().isEmpty() ? e.getTags() : null,
                 e.getNotes(),
                 e.getStatus(),

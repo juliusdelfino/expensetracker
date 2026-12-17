@@ -19,10 +19,6 @@
     /* Hide duplicated items in drawer on desktop */
     .drawer-mobile-only { display: none !important; }
 
-    /* On desktop: always show extra filters, hide "More filters" button */
-    .exp-extra-filters { display: flex !important; }
-    .exp-more-filters-btn { display: none !important; }
-
     /* Receipt scan toggle only needed on mobile */
     .receipt-scan-toggle-btn { display: none !important; }
 }
@@ -39,25 +35,13 @@
     .form-row, .form-row-3 { grid-template-columns: 1fr; }
     .filter-bar { flex-direction: column; }
 
-    /* Expense filters: tighter compact layout on mobile */
+    /* Expense filters: keep search and More Filters together on all screen sizes */
     .expense-filters-bar {
         flex-direction: column;
         flex-wrap: nowrap;
         gap: 0.3rem;
     }
-    .exp-extra-filters input[type="date"] {
-        flex: 1 1 0;
-        min-width: 0 !important;
-        max-width: calc(50% - 0.15rem);
-        font-size: 0.75rem;
-        padding: 0.3rem 0.25rem;
-    }
-    .exp-extra-filters select,
-    .exp-extra-filters button {
-        flex: 1 1 calc(50% - 0.15rem);
-        min-width: 0 !important;
-        font-size: 0.8rem;
-    }
+    .exp-search-row { flex: 1 1 auto; }
 
     /* Hide CSV, JSON, Deleted buttons on mobile */
     .expense-desktop-only { display: none !important; }

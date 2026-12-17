@@ -8,6 +8,7 @@ import com.delfino.expensetracker.model.ExpenseStatus;
 import com.delfino.expensetracker.model.ExpenseType;
 import com.delfino.expensetracker.model.Store;
 import com.delfino.expensetracker.model.User;
+import com.delfino.expensetracker.model.UserRole;
 import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
 import com.delfino.expensetracker.repository.StoreRepository;
@@ -16,6 +17,7 @@ import com.delfino.expensetracker.util.MoneyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,6 +34,8 @@ import java.util.*;
 public class ExpenseService {
 
     private static final Logger log = LoggerFactory.getLogger(ExpenseService.class);
+    private static final String EXPENSE_NOT_FOUND = "Expense not found";
+    private static final int NON_ADMIN_DAILY_DATA_IMPORT_LIMIT = 50;
 
     private final ExpenseRepository expenseRepository;
     private final ExpenseItemRepository expenseItemRepository;
@@ -43,6 +47,7 @@ public class ExpenseService {
     private final SupportedCurrencyService supportedCurrencyService;
     private final CountryService countryService;
     private final AiUsageService aiUsageService;
+    private final GeocodingService geocodingService;
 
     @Value("${app.data.dir:data}")
     private String dataDir;
@@ -51,7 +56,8 @@ public class ExpenseService {
                           StoreRepository storeRepository, CurrencyService currencyService,
                           OcrService ocrService, ExpenseOcrQueueService expenseOcrQueueService,
                           UserRepository userRepository, SupportedCurrencyService supportedCurrencyService,
-                          CountryService countryService, AiUsageService aiUsageService) {
+                          CountryService countryService, AiUsageService aiUsageService,
+                          GeocodingService geocodingService) {
         this.expenseRepository = expenseRepository;
         this.expenseItemRepository = expenseItemRepository;
         this.storeRepository = storeRepository;
@@ -62,6 +68,7 @@ public class ExpenseService {
         this.supportedCurrencyService = supportedCurrencyService;
         this.countryService = countryService;
         this.aiUsageService = aiUsageService;
+        this.geocodingService = geocodingService;
     }
 
     public Expense createManualExpense(Expense expense, Long userId) {
@@ -72,12 +79,17 @@ public class ExpenseService {
         }
         expense.setCurrency(expense.getCurrency());
         User user = userRepository.findById(userId).orElse(null);
+        if (expense.getType() == ExpenseType.DATA_IMPORT) {
+            enforceDailyDataImportLimit(userId, user);
+        }
         if (user != null && user.getBaseCurrency() == null) {
             user.setBaseCurrency(expense.getCurrency());
             userRepository.save(user);
         }
         expense.setUserId(userId);
-        expense.setType(ExpenseType.MANUAL);
+        if (expense.getType() == null) {
+            expense.setType(ExpenseType.MANUAL);
+        }
         expense.setStatus(ExpenseStatus.COMPLETED);
         expense.setCreatedAt(LocalDateTime.now());
         expense.setUpdatedAt(LocalDateTime.now());
@@ -86,6 +98,31 @@ public class ExpenseService {
         if (expense.getTags() == null) expense.setTags(new ArrayList<>());
         computeCurrency(expense, userId);
         return expenseRepository.save(expense);
+    }
+
+    public boolean canCreateDataImport(Long userId) {
+        User user = userRepository.findById(userId).orElse(null);
+        if (user != null && user.getRole() == UserRole.ADMIN) return true;
+        LocalDate today = LocalDate.now();
+        long importedToday = expenseRepository.countByUserIdAndTypeAndCreatedAtBetween(
+                userId,
+                ExpenseType.DATA_IMPORT,
+                today.atStartOfDay(),
+                today.plusDays(1).atStartOfDay());
+        return importedToday < NON_ADMIN_DAILY_DATA_IMPORT_LIMIT;
+    }
+
+    private void enforceDailyDataImportLimit(Long userId, User user) {
+        if (user != null && user.getRole() == UserRole.ADMIN) return;
+        LocalDate today = LocalDate.now();
+        long importedToday = expenseRepository.countByUserIdAndTypeAndCreatedAtBetween(
+                userId,
+                ExpenseType.DATA_IMPORT,
+                today.atStartOfDay(),
+                today.plusDays(1).atStartOfDay());
+        if (importedToday >= NON_ADMIN_DAILY_DATA_IMPORT_LIMIT) {
+            throw new IllegalArgumentException("Daily data import limit reached (50 expenses). Please try again tomorrow.");
+        }
     }
 
     public Expense createReceiptScanExpense(Long userId, String imagePath) {
@@ -142,8 +179,13 @@ public class ExpenseService {
     @Transactional
     public Expense updateExpense(String urlId, Expense updates, long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
+
+        String previousCurrency = expense.getCurrency();
+        LocalDate previousRateDate = expense.getTransactionDatetime() != null
+                ? expense.getTransactionDatetime().toLocalDate()
+                : null;
 
         if (updates.getTransactionDatetime() != null) expense.setTransactionDatetime(updates.getTransactionDatetime());
         if (updates.getAmount() != null) expense.setAmount(updates.getAmount());
@@ -162,6 +204,21 @@ public class ExpenseService {
         if (updates.getNotes() != null) expense.setNotes(updates.getNotes());
         if (updates.getExchangeRate() != null) expense.setExchangeRate(updates.getExchangeRate());
 
+        boolean currencyChanged = StringUtils.hasText(updates.getCurrency())
+                && !Objects.equals(
+                previousCurrency == null ? null : previousCurrency.toUpperCase(Locale.ROOT),
+                expense.getCurrency() == null ? null : expense.getCurrency().toUpperCase(Locale.ROOT));
+        LocalDate currentRateDate = expense.getTransactionDatetime() != null
+                ? expense.getTransactionDatetime().toLocalDate()
+                : null;
+        boolean rateDateChanged = !Objects.equals(previousRateDate, currentRateDate);
+
+        // If currency/date changed and caller did not provide a new explicit rate,
+        // force a fresh Frankfurter lookup in computeCurrency.
+        if ((currencyChanged || rateDateChanged) && updates.getExchangeRate() == null) {
+            expense.setExchangeRate(null);
+        }
+
         expense.setUpdatedAt(LocalDateTime.now());
         computeCurrency(expense, userId);
         return expenseRepository.save(expense);
@@ -170,7 +227,7 @@ public class ExpenseService {
     @Transactional
     public void softDelete(String urlId, long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
         expense.setDeleted(true);
         expense.setUpdatedAt(LocalDateTime.now());
@@ -181,7 +238,7 @@ public class ExpenseService {
     @Transactional
     public void restore(String urlId, long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
         expense.setDeleted(false);
         expense.setUpdatedAt(LocalDateTime.now());
@@ -191,7 +248,7 @@ public class ExpenseService {
 
     public void retryOcr(String urlId, long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
         expense.setStatus(ExpenseStatus.PROCESSING);
         expense.setUpdatedAt(LocalDateTime.now());
@@ -203,7 +260,7 @@ public class ExpenseService {
     @Transactional
     public Expense duplicate(String urlId, long userId) {
         Expense original = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (original.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
 
         Expense copy = new Expense();
@@ -247,7 +304,7 @@ public class ExpenseService {
 
     public void softDeleteItem(String urlId, Long itemId, long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
 
         ExpenseItem item = expenseItemRepository.findById(itemId)
@@ -357,7 +414,7 @@ public class ExpenseService {
         Path filePath = attachDir.resolve(originalFilename);
         Files.write(filePath, fileBytes);
 
-        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException("Expense not found"));
+        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (expense.getAttachments() == null) expense.setAttachments(new ArrayList<>());
         expense.getAttachments().add(filePath.toString());
         expense.setUpdatedAt(LocalDateTime.now());
@@ -366,7 +423,7 @@ public class ExpenseService {
     }
 
     public void removeAttachment(String urlId, String filename) throws IOException {
-        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException("Expense not found"));
+        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         Path attachDir = Path.of(dataDir, "attachments", urlId);
         Path filePath = attachDir.resolve(filename);
         Files.deleteIfExists(filePath);
@@ -402,7 +459,7 @@ public class ExpenseService {
     // Item CRUD
     public ExpenseItem saveItem(String urlId, ExpenseItem item) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         item.setExpenseId(expense.getId());
         item.setDeleted(false);
         // Round quantity/unitPrice to the precision allowed by ExpenseItem, folding any
@@ -424,7 +481,7 @@ public class ExpenseService {
      */
     public Store saveStore(String urlId, Store store, Long userId) {
         Expense expense = expenseRepository.findByUrlId(urlId)
-                .orElseThrow(() -> new IllegalStateException("Expense not found"));
+                .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         store.setUserId(userId);
 
         // If the client sends a known store ID, update that store directly
@@ -452,10 +509,10 @@ public class ExpenseService {
         }
 
         // No id provided — try to find an existing matching store for this user
-        Optional<Store> existing = storeRepository.findMatchingStore(
+        Optional<Store> existing = storeRepository.findMatchingStores(
                 userId,
                 store.getName(), store.getAddress(), store.getCity(),
-                store.getCountry(), store.getPostalCode());
+                store.getCountry(), store.getPostalCode(), PageRequest.of(0, 1)).stream().findFirst();
 
         if (existing.isPresent()) {
             Store matched = getMatched(store, existing);
@@ -471,6 +528,7 @@ public class ExpenseService {
         expense.setStoreId(saved.getId());
         expense.setUpdatedAt(LocalDateTime.now());
         expenseRepository.save(expense);
+        geocodingService.geocodeStoreAsync(saved);
         return saved;
     }
 

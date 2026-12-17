@@ -10,6 +10,7 @@ function renderNewExpense(app, embedded = false) {
         <div class="tabs">
             <div class="tab active" data-tab="manual" onclick="switchTab('manual', this)"><i class="fa-solid fa-pen"></i> Manual Entry</div>
             <div class="tab" data-tab="scan" onclick="switchTab('scan', this)"><i class="fa-solid fa-camera"></i> Scan Receipt</div>
+            <div class="tab" data-tab="import" onclick="switchTab('import', this)"><i class="fa-solid fa-file-import"></i> Import Data</div>
         </div>
         <div id="tab-manual" class="tab-content active">
             <div class="card">
@@ -119,6 +120,45 @@ function renderNewExpense(app, embedded = false) {
                 <div id="uploadStatus" style="margin-top:1rem; display:none"></div>
             </div>
         </div>
+        <div id="tab-import" class="tab-content">
+            <div class="card">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                    <div style="font-size:0.92rem; color:var(--text-light);">
+                        <i class="fa-solid fa-file-import" style="color:var(--primary)"></i>
+                        Import and create multiple expenses from one CSV or JSON file.
+                    </div>
+                    <div>
+                        <input type="file" id="bulkImportFile" accept=".csv,.json,text/csv,application/json" style="display:none" onchange="handleBulkExpenseImportFiles(this.files); this.value='';">
+                        <button type="button" class="btn btn-outline btn-sm" onclick="triggerBulkExpenseImportPicker()">
+                            <i class="fa-solid fa-upload"></i> Select CSV/JSON
+                        </button>
+                    </div>
+                </div>
+                <details style="margin-top:0.65rem;">
+                    <summary style="cursor:pointer; color:var(--primary-dark); font-weight:600;">Format instructions (CSV and JSON)</summary>
+                    <div style="margin-top:0.6rem; font-size:0.86rem; color:var(--text-light); line-height:1.5;">
+                        <p style="margin:0 0 0.5rem 0;"><strong>Required:</strong> <code>amount</code> (number), <code>currency</code> (3-letter code).</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>Optional:</strong> <code>transaction_datetime</code>, <code>category</code>, <code>receipt_number</code>, <code>notes</code>, <code>tags</code>, <code>items</code>, <code>store_*</code>.</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>CSV items format:</strong> <code>itemName:quantity:unitPrice:adjustment</code>, separated by <code>|</code>. Example: <code>Coffee:2:3.50:0|Cake:1:4.20:-0.50</code>. Adjustment is optional.</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>CSV tags format:</strong> values separated by <code>|</code> or <code>,</code>.</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>Store fields:</strong> <code>store_name</code>, <code>store_address</code>, <code>store_city</code>, <code>store_country</code>, <code>store_postal_code</code>, <code>store_phone</code>, <code>store_website</code> (all optional).</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>Validation rule:</strong> any unsupported CSV column or JSON attribute is treated as invalid, and the import is rejected.</p>
+                        <p style="margin:0 0 0.5rem 0;"><strong>Multi-expense behavior:</strong> each CSV row creates one expense; JSON can be a single object, an array, or an object with <code>expenses</code> array.</p>
+                    </div>
+                </details>
+                <div id="bulkImportSummary" style="margin-top:0.85rem; color:var(--text-light);">No file selected.</div>
+                <div id="bulkImportPreview" style="margin-top:0.65rem;"></div>
+                <div style="margin-top:0.85rem; display:flex; gap:0.5rem; flex-wrap:wrap;">
+                    <button type="button" id="bulkImportSubmitBtn" class="btn btn-primary" onclick="submitBulkExpenseImport()" disabled>
+                        <i class="fa-solid fa-file-circle-plus"></i> Import Expenses
+                    </button>
+                    <button type="button" class="btn btn-outline" onclick="clearBulkExpenseImport()">
+                        <i class="fa-solid fa-eraser"></i> Clear
+                    </button>
+                </div>
+                <div id="bulkImportStatus" style="margin-top:0.75rem; display:none;"></div>
+            </div>
+        </div>
     </div>`;
 
     // Set date default to local time (not UTC)
@@ -140,23 +180,28 @@ function renderNewExpense(app, embedded = false) {
     // Populate currency datalist from server
     populateCurrencyDatalist('mCurrencyList', 'mCurrency', currentUser?.baseCurrency);
 
-    let tags = [];
+    window._newExpenseManualTags = [];
     window._newExpenseItems = [];
     _pendingReceiptFiles = [];
     window._newExpenseStore = null;
+    window._bulkExpenseImportExpenses = [];
+    window._bulkExpenseImportFileName = '';
 
     document.getElementById('mTagInput').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
             e.preventDefault();
             const val = e.target.value.trim();
-            if (val && !tags.includes(val)) { tags.push(val); renderTags('mTagsContainer', 'mTagInput', tags); }
+            if (val && !window._newExpenseManualTags.includes(val)) {
+                window._newExpenseManualTags.push(val);
+                renderTags('mTagsContainer', 'mTagInput', window._newExpenseManualTags);
+            }
             e.target.value = '';
         }
     });
 
     document.getElementById('manualForm').onsubmit = async (ev) => {
         ev.preventDefault();
-        commitPendingTag('mTagInput', tags);
+        commitPendingTag('mTagInput', window._newExpenseManualTags);
         const _n = new Date();
         const _localNow = new Date(_n - _n.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
         const expense = {
@@ -165,7 +210,7 @@ function renderNewExpense(app, embedded = false) {
             currency: document.getElementById('mCurrency').value,
             category: document.getElementById('mCategory').value,
             receiptNumber: document.getElementById('mReceipt').value,
-            tags: tags,
+            tags: window._newExpenseManualTags,
             notes: document.getElementById('mNotes').value
         };
         const exRate = document.getElementById('mExRate').value;
@@ -218,7 +263,439 @@ function renderNewExpense(app, embedded = false) {
             if (orDivider) orDivider.style.display = 'none';
             setTimeout(() => openDesktopCamera(), 300);
         }
+    } else if (window.location.hash.includes('tab=import')) {
+        const importTabEl = container.querySelector('.tab[data-tab="import"]');
+        switchTab('import', importTabEl);
     }
+}
+
+function triggerBulkExpenseImportPicker() {
+    document.getElementById('bulkImportFile')?.click();
+}
+
+async function handleBulkExpenseImportFiles(fileList) {
+    const file = fileList && fileList[0];
+    if (!file) return;
+
+    try {
+        const text = await _readNewExpenseImportFile(file);
+        const parsed = parseNewExpenseImportData(text, file.name || '');
+        window._bulkExpenseImportExpenses = parsed.expenses;
+        window._bulkExpenseImportFileName = file.name || '';
+        renderBulkExpenseImportSummary();
+        toast(`${parsed.recordCount} expense${parsed.recordCount === 1 ? '' : 's'} ready to import.`, 'success');
+    } catch (e) {
+        clearBulkExpenseImport(false);
+        toast(e?.message || 'Failed to import file.', 'error');
+    }
+}
+
+function clearBulkExpenseImport(showToast = true) {
+    window._bulkExpenseImportExpenses = [];
+    window._bulkExpenseImportFileName = '';
+    renderBulkExpenseImportSummary();
+    if (showToast) toast('Import selection cleared.', 'info');
+}
+
+function renderBulkExpenseImportSummary() {
+    const summary = document.getElementById('bulkImportSummary');
+    const preview = document.getElementById('bulkImportPreview');
+    const submitBtn = document.getElementById('bulkImportSubmitBtn');
+    const expenses = Array.isArray(window._bulkExpenseImportExpenses) ? window._bulkExpenseImportExpenses : [];
+    const fileName = window._bulkExpenseImportFileName || '';
+
+    if (summary) {
+        summary.innerHTML = expenses.length
+            ? `<strong>${expenses.length}</strong> expense${expenses.length === 1 ? '' : 's'} parsed from <code>${esc(fileName)}</code>.`
+            : 'No file selected.';
+    }
+    if (submitBtn) submitBtn.disabled = expenses.length === 0;
+
+    if (!preview) return;
+    if (expenses.length === 0) {
+        preview.innerHTML = '';
+        return;
+    }
+
+    const maxRows = 5;
+    preview.innerHTML = `<div style="font-size:0.85rem; color:var(--text-light); margin-bottom:0.3rem;">Preview (first ${Math.min(maxRows, expenses.length)}):</div>
+        <div style="border:1px solid var(--border-color); border-radius:var(--radius); overflow:auto;">
+            <table class="expense-table" style="min-width:540px;">
+                <thead><tr><th>#</th><th>Date</th><th>Amount</th><th>Category</th><th>Store</th><th>Items</th></tr></thead>
+                <tbody>
+                    ${expenses.slice(0, maxRows).map((exp, idx) => `<tr>
+                        <td>${idx + 1}</td>
+                        <td>${esc(exp.transactionDatetime || '-')}</td>
+                        <td>${Number(exp.amount).toFixed(2)} ${esc(exp.currency || '')}</td>
+                        <td>${esc(exp.category || '-')}</td>
+                        <td>${esc(exp.store?.name || '-')}</td>
+                        <td>${Array.isArray(exp.items) ? exp.items.length : 0}</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>`;
+}
+
+async function submitBulkExpenseImport() {
+    const expenses = Array.isArray(window._bulkExpenseImportExpenses) ? window._bulkExpenseImportExpenses : [];
+    if (expenses.length === 0) {
+        toast('Select a CSV or JSON file first.', 'error');
+        return;
+    }
+
+    const submitBtn = document.getElementById('bulkImportSubmitBtn');
+    const statusEl = document.getElementById('bulkImportStatus');
+    if (submitBtn) submitBtn.disabled = true;
+    if (statusEl) {
+        statusEl.style.display = 'block';
+        statusEl.innerHTML = `<div class="badge badge-processing"><i class="fa-solid fa-spinner fa-spin"></i> Importing 0/${expenses.length}...</div>`;
+    }
+
+    let success = 0;
+    const failures = [];
+
+    for (let i = 0; i < expenses.length; i++) {
+        try {
+            await createImportedManualExpense(expenses[i]);
+            success++;
+        } catch (e) {
+            failures.push({ index: i + 1, error: e?.message || 'Import failed' });
+        }
+        if (statusEl) {
+            statusEl.innerHTML = `<div class="badge badge-processing"><i class="fa-solid fa-spinner fa-spin"></i> Importing ${i + 1}/${expenses.length}...</div>`;
+        }
+    }
+
+    if (statusEl) {
+        if (failures.length === 0) {
+            statusEl.innerHTML = `<div class="badge badge-completed"><i class="fa-solid fa-check"></i> Imported ${success}/${expenses.length} expense${expenses.length === 1 ? '' : 's'}.</div>`;
+        } else {
+            const first = failures[0];
+            statusEl.innerHTML = `<div class="badge badge-failed"><i class="fa-solid fa-triangle-exclamation"></i> Imported ${success}/${expenses.length}. Failed rows: ${failures.length}. First failure row ${first.index}: ${esc(first.error)}</div>`;
+        }
+    }
+
+    if (success > 0 && failures.length === 0) {
+        toast(`Imported ${success} expense${success === 1 ? '' : 's'}.`, 'success');
+        navigate('#/expenses');
+        return;
+    }
+    if (success > 0) {
+        toast(`Imported ${success} expense${success === 1 ? '' : 's'} with ${failures.length} failure${failures.length === 1 ? '' : 's'}.`, 'info');
+    } else {
+        toast('No expenses were imported.', 'error');
+    }
+    if (submitBtn) submitBtn.disabled = false;
+}
+
+async function createImportedManualExpense(expenseInput) {
+    const _n = new Date();
+    const _localNow = new Date(_n - _n.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const transactionDatetime = _normalizeImportDateTimeForApi(expenseInput.transactionDatetime) || `${_localNow}:00`;
+
+    const expense = {
+        transactionDatetime,
+        amount: Number(expenseInput.amount),
+        currency: String(expenseInput.currency || '').trim().toUpperCase(),
+        category: expenseInput.category || '',
+        receiptNumber: expenseInput.receiptNumber || '',
+        tags: Array.isArray(expenseInput.tags) ? expenseInput.tags : [],
+        notes: expenseInput.notes || ''
+    };
+
+    const saved = await api('/api/expenses/manual/import', { method: 'POST', body: expense });
+    if (!saved || !saved.id || !saved.urlId) {
+        throw new Error(saved?.error || 'Failed to create expense');
+    }
+
+    for (const item of expenseInput.items || []) {
+        await api(`/api/expenses/${saved.urlId}/items`, { method: 'POST', body: item });
+    }
+    if (expenseInput.store) {
+        await api(`/api/expenses/${saved.urlId}/store`, { method: 'PUT', body: expenseInput.store });
+    }
+}
+
+function _readNewExpenseImportFile(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read the selected file.'));
+        reader.readAsText(file);
+    });
+}
+
+function parseNewExpenseImportData(text, fileName = '') {
+    const source = String(text || '').trim();
+    if (!source) throw new Error('Import file is empty.');
+
+    const isJson = fileName.toLowerCase().endsWith('.json') || source.startsWith('{') || source.startsWith('[');
+    if (isJson) return _parseNewExpenseImportJson(source);
+    return _parseNewExpenseImportCsv(source);
+}
+
+const NEW_EXPENSE_IMPORT_ALLOWED_CSV_HEADERS = new Set([
+    'amount', 'currency', 'transaction_datetime', 'category', 'receipt_number',
+    'notes', 'tags', 'items', 'store_name', 'store_address', 'store_city', 'store_country',
+    'store_postal_code', 'store_phone', 'store_website'
+]);
+
+const NEW_EXPENSE_IMPORT_ALLOWED_JSON_ROOT_KEYS = new Set([
+    'amount', 'total', 'currency', 'curr',
+    'transactiondatetime', 'transaction_datetime', 'datetime', 'date',
+    'category', 'receiptnumber', 'receipt_number',
+    'notes', 'note', 'tags', 'tag',
+    'items', 'expenseitems', 'expense_items',
+    'store',
+    'storename', 'store_name', 'storeaddress', 'store_address', 'storecity', 'store_city',
+    'storecountry', 'store_country', 'storepostalcode', 'store_postal_code',
+    'storephonenumber', 'store_phone', 'storewebsite', 'store_website'
+]);
+
+const NEW_EXPENSE_IMPORT_ALLOWED_JSON_STORE_KEYS = new Set([
+    'name', 'address', 'city', 'country', 'postalcode', 'postal_code',
+    'phonenumber', 'phone_number', 'website'
+]);
+
+function _normalizeImportKey(key) {
+    return String(key || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+}
+
+function _normalizeImportFlatKey(key) {
+    return String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function _validateCsvImportHeaders(headers) {
+    const invalid = headers
+        .map(h => String(h || '').trim())
+        .filter(Boolean)
+        .filter(h => !NEW_EXPENSE_IMPORT_ALLOWED_CSV_HEADERS.has(_normalizeImportKey(h)));
+    if (invalid.length) {
+        throw new Error(`Unsupported CSV column(s): ${invalid.join(', ')}`);
+    }
+}
+
+function _validateJsonImportAttributes(record) {
+    const invalidRootKeys = Object.keys(record || {}).filter(key => {
+        return !NEW_EXPENSE_IMPORT_ALLOWED_JSON_ROOT_KEYS.has(_normalizeImportFlatKey(key));
+    });
+    if (invalidRootKeys.length) {
+        throw new Error(`Unsupported JSON attribute(s): ${invalidRootKeys.join(', ')}`);
+    }
+
+    if (record?.store && typeof record.store === 'object' && !Array.isArray(record.store)) {
+        const invalidStoreKeys = Object.keys(record.store).filter(key => {
+            return !NEW_EXPENSE_IMPORT_ALLOWED_JSON_STORE_KEYS.has(_normalizeImportFlatKey(key));
+        });
+        if (invalidStoreKeys.length) {
+            throw new Error(`Unsupported JSON store attribute(s): ${invalidStoreKeys.join(', ')}`);
+        }
+    }
+}
+
+function _parseNewExpenseImportJson(text) {
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch (e) {
+        throw new Error('Invalid JSON format.');
+    }
+
+    let records = [];
+    if (Array.isArray(parsed)) records = parsed;
+    else if (parsed && Array.isArray(parsed.expenses)) records = parsed.expenses;
+    else if (parsed && typeof parsed === 'object') records = [parsed];
+
+    const candidates = records.filter(r => r && typeof r === 'object');
+    if (candidates.length === 0) throw new Error('JSON file must contain an expense object or an array of expense objects.');
+
+    const expenses = candidates.map((record, idx) => {
+        _validateJsonImportAttributes(record);
+        try {
+            return _normalizeImportedExpense(record);
+        } catch (e) {
+            throw new Error(`Invalid JSON record #${idx + 1}: ${e?.message || 'Invalid expense data.'}`);
+        }
+    });
+
+    return {
+        expenses,
+        recordCount: expenses.length
+    };
+}
+
+function _parseNewExpenseImportCsv(text) {
+    const rows = _parseCsvRows(text);
+    if (rows.length < 2) throw new Error('CSV file must include a header row and at least one data row.');
+
+    const headers = rows[0].map(h => String(h || '').trim());
+    if (headers.length === 0) throw new Error('CSV header row is empty.');
+    _validateCsvImportHeaders(headers);
+
+    const records = rows.slice(1)
+        .map(row => {
+            const obj = {};
+            headers.forEach((header, idx) => {
+                if (header) obj[header] = row[idx] == null ? '' : String(row[idx]).trim();
+            });
+            return obj;
+        })
+        .filter(record => Object.values(record).some(v => String(v || '').trim() !== ''));
+
+    if (records.length === 0) throw new Error('CSV file has no importable data rows.');
+
+    const expenses = records.map((record, idx) => {
+        try {
+            return _normalizeImportedExpense(record);
+        } catch (e) {
+            throw new Error(`Invalid CSV row #${idx + 2}: ${e?.message || 'Invalid expense data.'}`);
+        }
+    });
+
+    return { expenses, recordCount: expenses.length };
+}
+
+function _parseCsvRows(text) {
+    const rows = [];
+    let row = [];
+    let cell = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '"') {
+            if (inQuotes && text[i + 1] === '"') {
+                cell += '"';
+                i++;
+            } else {
+                inQuotes = !inQuotes;
+            }
+        } else if (ch === ',' && !inQuotes) {
+            row.push(cell);
+            cell = '';
+        } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+            if (ch === '\r' && text[i + 1] === '\n') i++;
+            row.push(cell);
+            if (row.some(v => String(v || '').trim() !== '')) rows.push(row);
+            row = [];
+            cell = '';
+        } else {
+            cell += ch;
+        }
+    }
+
+    row.push(cell);
+    if (row.some(v => String(v || '').trim() !== '')) rows.push(row);
+    return rows;
+}
+
+function _normalizeImportedExpense(raw) {
+    const flat = {};
+    Object.entries(raw || {}).forEach(([key, value]) => {
+        flat[_normalizeImportFlatKey(key)] = value;
+    });
+
+    const pick = (...keys) => {
+        for (const key of keys) {
+            const normalized = _normalizeImportFlatKey(key);
+            if (Object.prototype.hasOwnProperty.call(flat, normalized)) return flat[normalized];
+        }
+        return null;
+    };
+
+    const parseNumber = value => {
+        if (value == null || value === '') return null;
+        const parsed = Number(String(value).replace(/,/g, '.'));
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const amount = parseNumber(pick('amount', 'total'));
+    const currency = String(pick('currency', 'curr') || '').trim().toUpperCase();
+    if (amount == null || amount < 0) throw new Error('Import requires a valid non-negative amount.');
+    if (!currency) throw new Error('Import requires a currency value.');
+
+    const nestedStore = raw?.store && typeof raw.store === 'object' ? raw.store : {};
+    const store = {
+        name: String(pick('store_name', 'storename') || nestedStore.name || '').trim(),
+        address: String(pick('store_address', 'storeaddress') || nestedStore.address || '').trim(),
+        city: String(pick('store_city', 'storecity') || nestedStore.city || '').trim(),
+        country: String(pick('store_country', 'storecountry') || nestedStore.country || '').trim().toUpperCase(),
+        postalCode: String(pick('store_postal_code', 'storepostalcode') || nestedStore.postalCode || '').trim(),
+        phoneNumber: String(pick('store_phone', 'storephonenumber') || nestedStore.phoneNumber || '').trim(),
+        website: String(pick('store_website', 'storewebsite') || nestedStore.website || '').trim()
+    };
+
+    const tags = _parseImportedTags(pick('tags', 'tag') ?? raw?.tags);
+    const items = _parseImportedItems(pick('items', 'expense_items', 'expenseitems') ?? raw?.items);
+
+    return {
+        transactionDatetime: String(pick('transaction_datetime', 'transactiondatetime', 'datetime', 'date') || raw?.transactionDatetime || '').trim(),
+        amount,
+        currency,
+        category: String(pick('category') || raw?.category || '').trim(),
+        receiptNumber: String(pick('receipt_number', 'receiptnumber') || raw?.receiptNumber || '').trim(),
+        notes: String(pick('notes', 'note') || raw?.notes || '').trim(),
+        tags,
+        items,
+        store: Object.values(store).some(Boolean) ? store : null
+    };
+}
+
+function _parseImportedTags(value) {
+    if (Array.isArray(value)) return value.map(v => String(v || '').trim()).filter(Boolean);
+    const raw = String(value || '').trim();
+    if (!raw) return [];
+    return raw.split(/[|,]/).map(v => v.trim()).filter(Boolean);
+}
+
+function _parseImportedItems(value) {
+    const parseNumber = (input, fallback) => {
+        const n = Number(input);
+        return Number.isFinite(n) ? n : fallback;
+    };
+
+    const normalizeItem = item => {
+        const name = String(item?.itemName ?? item?.name ?? '').trim();
+        if (!name) return null;
+        const quantity = parseNumber(item?.quantity, 1);
+        const unitPrice = parseNumber(item?.unitPrice ?? item?.price, 0);
+        const adjustment = item?.adjustment == null || item?.adjustment === '' ? null : parseNumber(item.adjustment, 0);
+        const totalPrice = Number((quantity * unitPrice + (adjustment || 0)).toFixed(2));
+        return { itemName: name, quantity, unitPrice, adjustment, totalPrice };
+    };
+
+    if (Array.isArray(value)) return value.map(normalizeItem).filter(Boolean);
+
+    const raw = String(value || '').trim();
+    if (!raw) return [];
+
+    return raw
+        .split('|')
+        .map(part => part.trim())
+        .filter(Boolean)
+        .map(part => {
+            const segments = part.split(':').map(s => s.trim());
+            if (segments.length < 3) return null;
+            return normalizeItem({
+                itemName: segments[0],
+                quantity: segments[1],
+                unitPrice: segments[2],
+                adjustment: segments.length > 3 ? segments[3] : null
+            });
+        })
+        .filter(Boolean);
+}
+
+function _normalizeImportDateTimeForApi(value) {
+    if (!value) return '';
+    const raw = String(value).trim().replace(' ', 'T');
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(raw)) return raw;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return `${raw}:00`;
+
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:00`;
 }
 
 function toggleNewExpenseDetails() {

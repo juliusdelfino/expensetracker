@@ -24,8 +24,8 @@ function renderHeroCard(elementId, data, selectId, mode) {
     const periodInfo = computePeriodStats(data, 'month:' + defaultMonth);
 
     heroCard.innerHTML = `
+        <div class="hero-title"><i class="fa-solid fa-chart-simple"></i> Summary</div>
         <div class="hero-header-row">
-            <div class="hero-title"><i class="fa-solid fa-chart-simple"></i> Summary</div>
             <div class="hero-controls">
                 <select class="hero-period-select interactive-element" id="${selectId}"
                         onchange="onHeroPeriodChange('${elementId}', '${selectId}', '${mode}')">
@@ -263,11 +263,11 @@ async function renderRecentExpenses(elementId, count, filterParams) {
 }
 
 function recentExpenseIconHtml(expense) {
-    if (expense?.status === 'COMPLETED' && expense.storeWebsite && appConfig?.logoDevToken) {
-        const domain = getRootDomain(expense.storeWebsite);
-        if (domain) {
+    if (expense?.status === 'COMPLETED' && expense.storeWebsite) {
+        const logoUrl = getLogoProxyUrlForWebsite(expense.storeWebsite);
+        if (logoUrl) {
             const label = esc(expense.storeName || 'Store');
-            return `<img class="mini-card-logo" src="https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(appConfig.logoDevToken)}" alt="${label}" title="${label}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block'">
+            return `<img class="mini-card-logo" src="${logoUrl}" alt="${label}" title="${label}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-block'">
                     <i class="fa-solid fa-store mini-card-logo-fallback" style="display:none"></i>`;
         }
     }
@@ -721,7 +721,7 @@ function _checkboxList(id, items, selected) {
     if (!items || items.length === 0)
         return `<div class="filter-checkbox-list"><div class="filter-checkbox-empty">No options available</div></div>`;
     const rows = items.map(v =>
-        `<label class="filter-checkbox-item">
+        `<label class="filter-checkbox-item" data-filter-text="${esc(String(v).toLowerCase())}">
             <input type="checkbox" name="${id}" value="${esc(v)}" ${selected.includes(v) ? 'checked' : ''}>
             ${esc(v)}
         </label>`
@@ -734,12 +734,22 @@ function _checkboxListCountries(id, codes, selected) {
         return `<div class="filter-checkbox-list"><div class="filter-checkbox-empty">No options available</div></div>`;
     const rows = codes.map(code => {
         const label = getCountryName(code) || code;
-        return `<label class="filter-checkbox-item">
+        return `<label class="filter-checkbox-item" data-filter-text="${esc(`${code} ${label}`.toLowerCase())}">
             <input type="checkbox" name="${id}" value="${esc(code)}" ${selected.includes(code) ? 'checked' : ''}>
             ${countryCodeToFlag(code)} ${esc(label)}
         </label>`;
     }).join('');
     return `<div class="filter-checkbox-list" id="${id}List">${rows}</div>`;
+}
+
+function filterDashFilterOptions(listName, query) {
+    const listEl = document.getElementById(`${listName}List`);
+    if (!listEl) return;
+    const needle = String(query || '').trim().toLowerCase();
+    listEl.querySelectorAll('.filter-checkbox-item').forEach(row => {
+        const text = row.dataset.filterText || row.textContent.toLowerCase();
+        row.style.display = !needle || text.includes(needle) ? '' : 'none';
+    });
 }
 
 function openDashFilterDialog(selectId, mode) {
@@ -766,15 +776,24 @@ function openDashFilterDialog(selectId, mode) {
             </div>
             <div style="overflow-y:auto; flex:1; min-height:0; padding:0 1.5rem;">
                 <div class="form-group">
-                    <label>Category</label>
+                    <div class="expense-filter-heading-row">
+                        <label>Category</label>
+                        <input type="text" class="form-control form-control-sm expense-filter-search" placeholder="Search" oninput="filterDashFilterOptions('dfCategory', this.value)">
+                    </div>
                     ${_checkboxList('dfCategory', cats, selCat)}
                 </div>
                 <div class="form-group">
-                    <label>Country</label>
+                    <div class="expense-filter-heading-row">
+                        <label>Country</label>
+                        <input type="text" class="form-control form-control-sm expense-filter-search" placeholder="Search" oninput="filterDashFilterOptions('dfCountry', this.value)">
+                    </div>
                     ${_checkboxListCountries('dfCountry', countries, selCountry)}
                 </div>
                 <div class="form-group">
-                    <label>Store</label>
+                    <div class="expense-filter-heading-row">
+                        <label>Store</label>
+                        <input type="text" class="form-control form-control-sm expense-filter-search" placeholder="Search" oninput="filterDashFilterOptions('dfStoreName', this.value)">
+                    </div>
                     ${_checkboxList('dfStoreName', storeNames, selStore)}
                 </div>
                 <div class="form-group">

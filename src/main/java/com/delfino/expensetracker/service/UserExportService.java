@@ -3,9 +3,11 @@ package com.delfino.expensetracker.service;
 import com.delfino.expensetracker.dto.expense.ExpenseExportDto;
 import com.delfino.expensetracker.model.Expense;
 import com.delfino.expensetracker.model.ExpenseItem;
+import com.delfino.expensetracker.model.Store;
 import com.delfino.expensetracker.model.User;
 import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
+import com.delfino.expensetracker.repository.StoreRepository;
 import com.delfino.expensetracker.repository.UserRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -51,6 +53,7 @@ public class UserExportService {
     private final UserRepository userRepository;
     private final ExpenseRepository expenseRepository;
     private final ExpenseItemRepository expenseItemRepository;
+    private final StoreRepository storeRepository;
     private final ObjectMapper mapper;
 
     @Value("${app.data.dir:data}")
@@ -60,10 +63,12 @@ public class UserExportService {
     private String appVersion;
 
     public UserExportService(UserRepository userRepository, ExpenseRepository expenseRepository,
-                             ExpenseItemRepository expenseItemRepository) {
+                             ExpenseItemRepository expenseItemRepository,
+                             StoreRepository storeRepository) {
         this.userRepository = userRepository;
         this.expenseRepository = expenseRepository;
         this.expenseItemRepository = expenseItemRepository;
+        this.storeRepository = storeRepository;
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
@@ -87,6 +92,11 @@ public class UserExportService {
             }
         }
 
+        Map<Long, Store> storeById = new HashMap<>();
+        for (Store store : storeRepository.findByUserId(userId)) {
+            storeById.put(store.getId(), store);
+        }
+
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
 
@@ -104,12 +114,17 @@ public class UserExportService {
 
             // expenses.json — with items embedded
             List<ExpenseExportDto> expenseDtos = expenses.stream()
-                    .map(e -> ExpenseExportDto.fromWithItems(e, itemsByExpense.getOrDefault(e.getId(), List.of())))
+                    .map(e -> ExpenseExportDto.fromWithItems(
+                            e,
+                            itemsByExpense.getOrDefault(e.getId(), List.of()),
+                            e.getStoreId() != null && storeById.get(e.getStoreId()) != null
+                                    ? storeById.get(e.getStoreId()).getName()
+                                    : null))
                     .toList();
             writeZipEntry(zos, "expenses.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(expenseDtos));
 
             // expenses.csv — with items column
-            writeZipEntry(zos, "expenses.csv", buildCsv(expenses, itemsByExpense).getBytes(StandardCharsets.UTF_8));
+            writeZipEntry(zos, "expenses.csv", buildCsv(expenses, itemsByExpense, storeById).getBytes(StandardCharsets.UTF_8));
 
             // metadata.json
             Map<String, Object> meta = new LinkedHashMap<>();
@@ -163,11 +178,18 @@ public class UserExportService {
         zos.closeEntry();
     }
 
-    private String buildCsv(List<Expense> expenses, Map<Long, List<ExpenseItem>> itemsByExpense) {
+    private String buildCsv(List<Expense> expenses, Map<Long, List<ExpenseItem>> itemsByExpense, Map<Long, Store> storeById) {
         StringBuilder sb = new StringBuilder();
-        sb.append("ID,Date,Amount,Currency,AmountInBase,Category,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
+        sb.append("ID,Date,Amount,Currency,AmountInBase,Category,StoreName,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
         for (Expense e : expenses) {
             List<ExpenseItem> items = itemsByExpense.getOrDefault(e.getId(), List.of());
+            String storeName = "";
+            if (e.getStoreId() != null) {
+                Store store = storeById.get(e.getStoreId());
+                if (store != null && store.getName() != null) {
+                    storeName = store.getName();
+                }
+            }
             String itemsSummary = items.isEmpty() ? "" :
                     items.stream()
                             .map(i -> escapeCsv(i.getItemName()) + "(" + i.getQuantity() + "×" + i.getUnitPrice() + ")")
@@ -179,6 +201,7 @@ public class UserExportService {
                     e.getCurrency() != null ? e.getCurrency() : "",
                     e.getAmountInBase() != null ? e.getAmountInBase().toPlainString() : "",
                     escapeCsv(e.getCategory()),
+                    escapeCsv(storeName),
                     escapeCsv(e.getReceiptNumber()),
                     e.getType() != null ? e.getType().name() : "",
                     e.getStatus() != null ? e.getStatus().name() : "",

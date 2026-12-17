@@ -72,6 +72,66 @@
     white-space: nowrap;
 }
 
+.expense-entry-link {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.expense-entry-link:hover,
+.expense-entry-link:focus-visible {
+    color: var(--primary-dark);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.expense-filter-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    margin-bottom: 0.4rem;
+}
+
+.expense-filter-heading-row > label {
+    margin: 0;
+}
+
+.expense-filter-search {
+    max-width: 170px;
+}
+
+.exp-search-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.exp-search-row input[type="text"] {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.exp-search-row .exp-more-filters-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.expense-filter-date-range {
+    display: flex;
+    gap: 0.75rem;
+}
+
+.expense-filter-date-range > label {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+}
+
 .expense-table .status-dot {
     display: inline-flex;
     align-items: center;
@@ -97,13 +157,6 @@
 .expense-table .status-dot.status-failed {
     background: rgba(211, 47, 47, 0.12);
     color: var(--danger);
-}
-
-.status-inline-logo {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    object-fit: cover;
 }
 
 .status-fallback-icon {

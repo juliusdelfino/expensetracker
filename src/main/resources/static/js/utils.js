@@ -412,6 +412,18 @@ function getRootDomain(websiteStr) {
     }
 }
 
+function getLogoProxyUrlForDomain(domain) {
+    if (!domain) return '';
+    const normalized = String(domain).trim().toLowerCase();
+    if (!normalized) return '';
+    return `/api/logos/${encodeURIComponent(normalized)}`;
+}
+
+function getLogoProxyUrlForWebsite(websiteStr) {
+    const domain = getRootDomain(websiteStr || '');
+    return domain ? getLogoProxyUrlForDomain(domain) : '';
+}
+
 /**
  * Called after a logo.dev image loads.
  * Hides the image on error (onerror handles network failures;

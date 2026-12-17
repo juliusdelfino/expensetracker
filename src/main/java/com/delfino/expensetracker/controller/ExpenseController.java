@@ -9,14 +9,18 @@ import com.delfino.expensetracker.dto.expense.AttachmentPathResponse;
 import com.delfino.expensetracker.dto.expense.EnrichedExpense;
 import com.delfino.expensetracker.dto.expense.ExpenseDetailResponse;
 import com.delfino.expensetracker.dto.expense.ExpenseItemRequest;
+import com.delfino.expensetracker.dto.expense.ExpenseReportLinkResponse;
 import com.delfino.expensetracker.dto.expense.ExpenseRequest;
 import com.delfino.expensetracker.dto.expense.MatchingItem;
+import com.delfino.expensetracker.dto.expense.SimilarExpenseResponse;
 import com.delfino.expensetracker.dto.expense.StoreRequest;
 import com.delfino.expensetracker.model.Expense;
 import com.delfino.expensetracker.model.ExpenseItem;
+import com.delfino.expensetracker.model.ExpenseType;
 import com.delfino.expensetracker.model.Store;
 import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
+import com.delfino.expensetracker.repository.ReportRepository;
 import com.delfino.expensetracker.repository.StoreRepository;
 import com.delfino.expensetracker.service.ExpenseService;
 import com.delfino.expensetracker.service.SupportedCurrencyService;
@@ -36,6 +40,7 @@ import java.nio.file.*;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.stream.Stream;
 
 @RestController
 @RequestMapping("/api/expenses")
@@ -46,6 +51,7 @@ public class ExpenseController {
     private final ExpenseRepository expenseRepository;
     private final ExpenseItemRepository expenseItemRepository;
     private final StoreRepository storeRepository;
+    private final ReportRepository reportRepository;
     private final SupportedCurrencyService supportedCurrencyService;
     private final CountryService countryService;
 
@@ -60,11 +66,13 @@ public class ExpenseController {
 
     public ExpenseController(ExpenseService expenseService, ExpenseRepository expenseRepository,
                              ExpenseItemRepository expenseItemRepository, StoreRepository storeRepository,
+                             ReportRepository reportRepository,
                              SupportedCurrencyService supportedCurrencyService, CountryService countryService) {
         this.expenseService = expenseService;
         this.expenseRepository = expenseRepository;
         this.expenseItemRepository = expenseItemRepository;
         this.storeRepository = storeRepository;
+        this.reportRepository = reportRepository;
         this.supportedCurrencyService = supportedCurrencyService;
         this.countryService = countryService;
     }
@@ -164,6 +172,72 @@ public class ExpenseController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    @GetMapping("/{expenseUrlId}/reports")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<?> expenseReports(@PathVariable String expenseUrlId, UserToken userToken) {
+        long userId = userToken.getUserId();
+        Expense expense = expenseRepository.findByUrlId(expenseUrlId).orElse(null);
+        if (expense == null || expense.getUserId() != userId) {
+            return ResponseEntity.status(404).body(new ErrorResponse("Expense not found"));
+        }
+
+        List<ExpenseReportLinkResponse> reports = reportRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .filter(r -> r.getExpenseIds() != null && r.getExpenseIds().contains(expense.getId()))
+                .map(r -> new ExpenseReportLinkResponse(
+                        r.getId(),
+                        r.getTitle(),
+                        r.getGroupBy() != null ? r.getGroupBy().name() : null,
+                        r.getCreatedAt(),
+                        r.getExpenseIds() != null ? r.getExpenseIds().size() : 0
+                ))
+                .toList();
+        return ResponseEntity.ok(reports);
+    }
+
+    @GetMapping("/{expenseUrlId}/similar")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<?> similarExpenses(@PathVariable String expenseUrlId,
+                                             @RequestParam(defaultValue = "12") int limit,
+                                             UserToken userToken) {
+        long userId = userToken.getUserId();
+        Expense expense = expenseRepository.findByUrlId(expenseUrlId).orElse(null);
+        if (expense == null || expense.getUserId() != userId) {
+            return ResponseEntity.status(404).body(new ErrorResponse("Expense not found"));
+        }
+
+        int safeLimit = Math.max(1, Math.min(limit, 30));
+        Map<Long, Store> storeMap = expenseService.getStoreMapForUser(userId);
+        Store currentStore = expense.getStoreId() != null ? storeMap.get(expense.getStoreId()) : null;
+        String currentStoreName = normalizeStoreName(currentStore != null ? currentStore.getName() : null);
+        String currentStoreAddress = normalizeStoreAddress(currentStore);
+
+        List<SimilarExpenseResponse> similar = expenseRepository.findByUserIdAndDeletedFalse(userId).stream()
+                .filter(e -> e.getId() != expense.getId())
+                .filter(e -> matchesSimilarExpense(e, expense, currentStoreName, currentStoreAddress, storeMap))
+                .sorted((a, b) -> {
+                    if (a.getTransactionDatetime() == null && b.getTransactionDatetime() == null) return 0;
+                    if (a.getTransactionDatetime() == null) return 1;
+                    if (b.getTransactionDatetime() == null) return -1;
+                    return b.getTransactionDatetime().compareTo(a.getTransactionDatetime());
+                })
+                .limit(safeLimit)
+                .map(e -> {
+                    Store s = e.getStoreId() != null ? storeMap.get(e.getStoreId()) : null;
+                    return new SimilarExpenseResponse(
+                            e.getUrlId(),
+                            e.getImagePath(),
+                            s != null ? s.getName() : null,
+                            s != null ? s.getWebsite() : null,
+                            formatStoreAddress(s),
+                            e.getCategory(),
+                            e.getAmount(),
+                            e.getCurrency(),
+                            e.getTransactionDatetime());
+                })
+                .toList();
+        return ResponseEntity.ok(similar);
+    }
+
     @PostMapping("/manual")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<?> createManual(@RequestBody @Valid ExpenseRequest request, UserToken userToken) {
@@ -175,6 +249,30 @@ public class ExpenseController {
         Expense expense = toExpense(request);
         Expense saved = expenseService.createManualExpense(expense, userId);
         return ResponseEntity.ok(saved);
+    }
+
+    @PostMapping("/manual/import")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<?> createImportedManual(@RequestBody @Valid ExpenseRequest request, UserToken userToken) {
+        long userId = userToken.getUserId();
+        if (!expenseService.canCreateDataImport(userId)) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Daily data import limit reached (50 expenses). Please try again tomorrow."));
+        }
+        if (!supportedCurrencyService.isSupported(request.getCurrency())) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Unsupported currency: " + request.getCurrency()));
+        }
+        request.setCurrency(request.getCurrency().toUpperCase());
+        Expense expense = toExpense(request);
+        expense.setType(ExpenseType.DATA_IMPORT);
+        try {
+            Expense saved = expenseService.createManualExpense(expense, userId);
+            return ResponseEntity.ok(saved);
+        } catch (IllegalArgumentException e) {
+            if (e.getMessage() != null && e.getMessage().contains("Daily data import limit reached")) {
+                return ResponseEntity.badRequest().body(new ErrorResponse(e.getMessage()));
+            }
+            throw e;
+        }
     }
 
     @PostMapping("/scan")
@@ -321,19 +419,71 @@ public class ExpenseController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<?> export(@RequestParam(defaultValue = "json") String format,
                                     @RequestParam(required = false) String search,
+                                    @RequestParam(required = false, defaultValue = "false") boolean includeDeleted,
+                                    @RequestParam(required = false) String startDate,
+                                    @RequestParam(required = false) String endDate,
+                                    @RequestParam(required = false) String createdDateFrom,
+                                    @RequestParam(required = false) String createdDateTo,
+                                    @RequestParam(required = false) List<String> category,
+                                    @RequestParam(required = false) List<String> country,
+                                    @RequestParam(required = false) List<String> storeName,
                                     UserToken userToken) {
         long userId = userToken.getUserId();
         if (search != null) search = search.trim();
-        List<Expense> expenses = expenseService.search(userId, search, false);
+        List<Expense> expenses = expenseService.search(userId, search, includeDeleted);
+
+        expenses = filterByDateRange(expenses, startDate, endDate);
+        expenses = filterByCreatedDateRange(expenses, createdDateFrom, createdDateTo);
+
+        List<String> categories = nonBlank(category);
+        if (!categories.isEmpty()) {
+            expenses = expenses.stream()
+                    .filter(e -> categories.stream().anyMatch(c -> c.equalsIgnoreCase(e.getCategory())))
+                    .toList();
+        }
+
+        Map<Long, Store> storeMap = expenseService.getStoreMapForUser(userId);
+
+        List<String> countries = nonBlank(country);
+        if (!countries.isEmpty()) {
+            expenses = filterByCountry(expenses, countries, storeMap);
+        }
+
+        List<String> storeNames = nonBlank(storeName);
+        if (!storeNames.isEmpty()) {
+            expenses = expenses.stream()
+                    .filter(e -> {
+                        if (e.getStoreId() == null) return false;
+                        Store s = storeMap.get(e.getStoreId());
+                        if (s == null || s.getName() == null) return false;
+                        String sn = s.getName().toLowerCase();
+                        return storeNames.stream().anyMatch(n -> sn.contains(n.toLowerCase()));
+                    }).toList();
+        }
+
+        expenses = new ArrayList<>(expenses);
+        expenses.sort((a, b) -> {
+            if (a.getTransactionDatetime() == null && b.getTransactionDatetime() == null) return 0;
+            if (a.getTransactionDatetime() == null) return 1;
+            if (b.getTransactionDatetime() == null) return -1;
+            return b.getTransactionDatetime().compareTo(a.getTransactionDatetime());
+        });
 
         // Batch-load items for all expenses in one query
         Map<Long, List<ExpenseItem>> itemsByExpense = expenseService.getItemsByExpenseId(expenses);
 
         if ("csv".equalsIgnoreCase(format)) {
             StringBuilder csv = new StringBuilder();
-            csv.append("ID,Date,Amount,Currency,AmountInBase,Category,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
+            csv.append("ID,Date,Amount,Currency,AmountInBase,Category,StoreName,ReceiptNumber,Type,Status,Notes,Tags,Items\n");
             for (Expense e : expenses) {
                 List<ExpenseItem> items = itemsByExpense.getOrDefault(e.getId(), List.of());
+                String resolvedStoreName = "";
+                if (e.getStoreId() != null) {
+                    Store resolvedStore = storeMap.get(e.getStoreId());
+                    if (resolvedStore != null && resolvedStore.getName() != null) {
+                        resolvedStoreName = resolvedStore.getName();
+                    }
+                }
                 String itemsSummary = items.isEmpty() ? "" :
                         items.stream()
                                 .map(i -> escapeCsv(i.getItemName()) + "(" + i.getQuantity() + "×" + i.getUnitPrice() + ")")
@@ -346,6 +496,7 @@ public class ExpenseController {
                         e.getCurrency() != null ? e.getCurrency() : "",
                         e.getAmountInBase() != null ? e.getAmountInBase().toPlainString() : "",
                         escapeCsv(e.getCategory()),
+                        escapeCsv(resolvedStoreName),
                         escapeCsv(e.getReceiptNumber()),
                         e.getType() != null ? e.getType().name() : "",
                         e.getStatus() != null ? e.getStatus().name() : "",
@@ -362,7 +513,11 @@ public class ExpenseController {
         // JSON: return safe DTOs (no internal IDs) with items embedded
         List<ExpenseExportDto> dtos = expenses.stream()
                 .map(e -> ExpenseExportDto.fromWithItems(
-                        e, itemsByExpense.getOrDefault(e.getId(), List.of())))
+                        e,
+                        itemsByExpense.getOrDefault(e.getId(), List.of()),
+                        e.getStoreId() != null && storeMap.get(e.getStoreId()) != null
+                                ? storeMap.get(e.getStoreId()).getName()
+                                : null))
                 .toList();
         return ResponseEntity.ok(dtos);
     }
@@ -543,6 +698,49 @@ public class ExpenseController {
     private static List<String> nonBlank(List<String> values) {
         if (values == null) return List.of();
         return values.stream().filter(v -> v != null && !v.isBlank()).toList();
+    }
+
+    private static boolean matchesSimilarExpense(Expense candidate,
+                                                 Expense target,
+                                                 String targetStoreName,
+                                                 String targetStoreAddress,
+                                                 Map<Long, Store> storeMap) {
+        boolean sameStore = target.getStoreId() != null && Objects.equals(candidate.getStoreId(), target.getStoreId());
+        if (sameStore) return true;
+
+        if (targetStoreName == null) return false;
+        Store candidateStore = candidate.getStoreId() != null ? storeMap.get(candidate.getStoreId()) : null;
+        String candidateName = normalizeStoreName(candidateStore != null ? candidateStore.getName() : null);
+        if (candidateName == null || !candidateName.equals(targetStoreName)) return false;
+
+        String candidateAddress = normalizeStoreAddress(candidateStore);
+        return !Objects.equals(candidateAddress, targetStoreAddress);
+    }
+
+    private static String normalizeStoreName(String value) {
+        if (value == null) return null;
+        String normalized = value.trim().toLowerCase();
+        return normalized.isEmpty() ? null : normalized;
+    }
+
+    private static String normalizeStoreAddress(Store store) {
+        if (store == null) return null;
+        return Stream.of(store.getAddress(), store.getCity(), store.getCountry(), store.getPostalCode())
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(String::toLowerCase)
+                .collect(java.util.stream.Collectors.joining("|"));
+    }
+
+    private static String formatStoreAddress(Store store) {
+        if (store == null) return null;
+        String value = Stream.of(store.getAddress(), store.getCity(), store.getCountry(), store.getPostalCode())
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(java.util.stream.Collectors.joining(", "));
+        return value.isEmpty() ? null : value;
     }
 
     private String escapeCsv(String val) {
