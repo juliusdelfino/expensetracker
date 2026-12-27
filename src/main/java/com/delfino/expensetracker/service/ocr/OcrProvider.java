@@ -31,6 +31,11 @@ public interface OcrProvider {
     Map<String, Object> buildTextRequestBody(String model, String prompt, String pdfText,
                                               Map<String, Object> toolDef, boolean useTools, boolean disableThinking);
 
+    default Map<String, Object> buildPdfRequestBody(String model, String prompt, byte[] pdfBytes,
+                                                     Map<String, Object> toolDef, boolean useTools, boolean disableThinking) {
+        throw new UnsupportedOperationException("Direct PDF input is not supported by this OCR provider");
+    }
+
     /**
      * Extract the assistant message node from the API response.
      * Kept as {@link JsonNode} because the same node is passed back verbatim
@@ -57,4 +62,3 @@ public interface OcrProvider {
      */
     boolean requiresToolCallId();
 }
-

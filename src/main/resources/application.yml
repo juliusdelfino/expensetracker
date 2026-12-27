@@ -19,8 +19,8 @@ app:
     bootstrap-username: ${APP_ADMIN_BOOTSTRAP_USERNAME:}
   ai:
     defaults:
-      chat-model: ${APP_AI_DEFAULT_CHAT_MODEL:gemma4:31b-cloud}
-      ocr-model: ${APP_AI_DEFAULT_OCR_MODEL:gemma4:31b-cloud}
+      chat-model: ${APP_AI_DEFAULT_CHAT_MODEL:gemma4:latest}
+      ocr-model: ${APP_AI_DEFAULT_OCR_MODEL:gemma4:latest}
     quotas:
       chat-monthly: ${APP_AI_CHAT_MONTHLY_QUOTA:200}
       ocr-monthly: ${APP_AI_OCR_MONTHLY_QUOTA:100}
@@ -28,18 +28,22 @@ app:
       ollama:
         ocr-url: ${APP_AI_OLLAMA_OCR_URL:http://ludwig:11434/api/chat}
       openai:
+        # Model Studio Frankfurt: https://<workspace-id>.eu-central-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions
         ocr-url: ${APP_AI_OPENAI_OCR_URL:https://api.openai.com/v1/chat/completions}
     models:
-      - id: gemma4:31b-cloud
+      - id: gemma4:latest
         label: Gemma 4 (Ollama)
         provider: OLLAMA
         supports-chat: true
         supports-ocr: true
-      - id: qwen3.5-397b-a17b
-        label: Qwen 3.5 (OpenAI)
+      - id: qwen3.8-flash
+        label: Qwen 3.8 (OpenAI)
         provider: OPENAI
         supports-chat: true
         supports-ocr: true
+        # Sends PDFs to the configured endpoint; Model Studio charges for PDF parsing.
+        # Enable only when the endpoint and model both support Chat Completions file input.
+        supports-pdf-input: true
 
 ocr:
   api:
@@ -116,17 +120,15 @@ spring:
       base-url: ${SPRING_AI_OLLAMA_BASE_URL:http://ludwig:11434}
       chat:
         enabled: true
-        options:
-          model: ${APP_AI_OLLAMA_CHAT_MODEL:gemma4:31b-cloud}
-          temperature: 0.3
+        model: ${APP_AI_OLLAMA_CHAT_MODEL:gemma4:31b-cloud}
+        temperature: 0.3
     openai:
       api-key: ${LLM_API_KEY:}
       base-url: ${SPRING_AI_OPENAI_BASE_URL:https://api.openai.com}
       chat:
         enabled: true
-        options:
-          model: ${APP_AI_OPENAI_CHAT_MODEL:qwen3.5-397b-a17b}
-          temperature: 0.3
+        model: ${APP_AI_OPENAI_CHAT_MODEL:qwen3.5-397b-a17b}
+        temperature: 0.3
     mcp:
       server:
         name: expense-tracker-mcp
@@ -176,4 +178,3 @@ currencies:
   TRY: "Turkish Lira"
   USD: "United States Dollar"
   ZAR: "South African Rand"
-

@@ -7,6 +7,7 @@ import com.delfino.expensetracker.model.Report;
 import com.delfino.expensetracker.model.ReportGroupBy;
 import com.delfino.expensetracker.model.User;
 import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
@@ -86,6 +87,10 @@ class ChatControllerTest extends BaseControllerTest {
 
         // Both user message and bot reply should be persisted
         assertThat(chatMessageRepository.count()).isEqualTo(2);
+        WIRE_MOCK.verify(postRequestedFor(urlPathEqualTo("/api/chat"))
+                .withHeader("Authorization", equalTo("Bearer test-key"))
+                .withRequestBody(matchingJsonPath("$.model", equalTo("gemma4:latest")))
+                .withRequestBody(matchingJsonPath("$.options.temperature", equalTo("0.3"))));
     }
 
     @Test
@@ -134,6 +139,44 @@ class ChatControllerTest extends BaseControllerTest {
                         .content(objectMapper.writeValueAsString(Map.of("message", "hello from openai"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message.text").value("OpenAI provider reply"));
+    }
+
+    @Test
+    void sendMessage_openAiToolCall_sendsUserScopedResultBackToModel() throws Exception {
+        User user = createTestUser("openai-user", "pass", "USD",
+                com.delfino.expensetracker.model.UserRole.USER, "qwen3.5-397b-a17b");
+        Expense ownExpense = createTestExpense(user.getId(), "Groceries", BigDecimal.valueOf(5), "USD");
+        createTestItem(ownExpense.getId(), "Soy Sauce", BigDecimal.ONE, BigDecimal.valueOf(2.50));
+        User otherUser = createTestUser("other-user", "pass");
+        Expense otherExpense = createTestExpense(otherUser.getId(), "Groceries", BigDecimal.valueOf(99), "USD");
+        createTestItem(otherExpense.getId(), "Soy Sauce", BigDecimal.ONE, BigDecimal.valueOf(99));
+
+        WIRE_MOCK.stubFor(WireMock.post(urlPathMatching("/(v1/)?chat/completions"))
+                .inScenario("openai-tool")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .atPriority(1)
+                .withRequestBody(matchingJsonPath("$.model", equalTo("qwen3.5-397b-a17b")))
+                .withRequestBody(matchingJsonPath("$.temperature", equalTo("0.3")))
+                .willReturn(okJson(openAiToolCallResponse("findItemPrice",
+                        "{\"itemName\":\"soy sauce\",\"storeName\":\"\"}")))
+                .willSetStateTo("tool-called"));
+        WIRE_MOCK.stubFor(WireMock.post(urlPathMatching("/(v1/)?chat/completions"))
+                .inScenario("openai-tool")
+                .whenScenarioStateIs("tool-called")
+                .atPriority(1)
+                .withRequestBody(matchingJsonPath("$.messages[?(@.role == 'tool')]"))
+                .withRequestBody(containing("2.50"))
+                .withRequestBody(notContaining("99.00"))
+                .willReturn(okJson(openAiChatResponse("Your soy sauce cost 2.50 USD."))));
+
+        mockMvc.perform(post("/api/chat")
+                        .session(loginAs("openai-user", "pass"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("message", "How much was soy sauce?"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message.text").value("Your soy sauce cost 2.50 USD."));
+
+        WIRE_MOCK.verify(2, postRequestedFor(urlPathMatching("/(v1/)?chat/completions")));
     }
 
     @Test
@@ -283,4 +326,3 @@ class ChatControllerTest extends BaseControllerTest {
         return reportRepository.save(report);
     }
 }
-

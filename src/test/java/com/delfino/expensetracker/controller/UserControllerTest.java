@@ -172,7 +172,7 @@ class UserControllerTest extends BaseControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.defaultChatModel").value("gemma4:latest"))
                 .andExpect(jsonPath("$.defaultOcrModel").value("gemma4:latest"))
-                .andExpect(jsonPath("$.models.length()").value(2))
+                .andExpect(jsonPath("$.models.length()").value(3))
                 .andExpect(jsonPath("$.models[0].id").isString())
                 .andExpect(jsonPath("$.models[0].provider").isString());
     }
@@ -186,7 +186,7 @@ class UserControllerTest extends BaseControllerTest {
         mockMvc.perform(get("/api/user/ai/models")
                         .session(session))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.models.length()").value(2));
+                .andExpect(jsonPath("$.models.length()").value(3));
     }
 
     @Test
