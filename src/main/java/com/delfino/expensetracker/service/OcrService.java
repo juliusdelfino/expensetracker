@@ -1,5 +1,6 @@
 package com.delfino.expensetracker.service;
 
+import com.delfino.expensetracker.config.AiProviderType;
 import com.delfino.expensetracker.dto.ocr.OcrRequest;
 import com.delfino.expensetracker.dto.ocr.ParsedItemDto;
 import com.delfino.expensetracker.dto.ocr.ParsedReceiptDto;
@@ -48,15 +49,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 @Service
 public class OcrService {
 
     private static final Logger log = LoggerFactory.getLogger(OcrService.class);
     private static final int MAX_TOOL_RETRIES = 3;
-    private static final Set<String> IMAGE_MEDIA_TYPES = Set.of(
-            "image/jpeg", "image/png", "image/gif", "image/webp");
 
     private final ExpenseRepository expenseRepository;
     private final ExpenseItemRepository expenseItemRepository;
@@ -105,43 +103,53 @@ public class OcrService {
 
         Map<String, Object> requestBody;
         if ("application/pdf".equals(mediaType)) {
-            String pdfText = MediaUtils.extractPdfText(imageBytes);
-            if (MediaUtils.hasUsableText(pdfText)) {
-                log.info("PDF for expense {} contains extractable text ({} chars) — using text-only LLM path",
-                        expenseId, pdfText.length());
-                requestBody = resolvedOcrModel.ocrProvider().buildTextRequestBody(
-                        resolvedOcrModel.modelId(),
-                        resolvedOcrModel.prompt(),
-                        pdfText,
-                        toolSchema,
-                        resolvedOcrModel.useTools(),
-                        resolvedOcrModel.disableThinking());
-                return new OcrRequest(imageBytes, "application/pdf", requestBody);
+            if (resolvedOcrModel.provider() == AiProviderType.OPENAI
+                    && resolvedOcrModel.modelDefinition().isSupportsPdfInput()) {
+                requestBody = resolvedOcrModel.ocrProvider().buildPdfRequestBody(
+                        resolvedOcrModel.modelId(), resolvedOcrModel.prompt(), imageBytes, toolSchema,
+                        resolvedOcrModel.useTools(), resolvedOcrModel.disableThinking());
+                return new OcrRequest(imageBytes, mediaType, requestBody);
             }
-            log.info("PDF for expense {} appears image-based — falling back to vision path", expenseId);
-            List<byte[]> imgs = MediaUtils.convertPdfToImages(imageBytes);
-            if (imgs.isEmpty()) throw new IOException("PDF contained no renderable pages");
-            imageBytes = imgs.get(0);
-            mediaType = "image/jpeg";
-            requestBody = resolvedOcrModel.ocrProvider().buildVisionRequestBody(
-                    resolvedOcrModel.modelId(),
-                    resolvedOcrModel.prompt(),
-                    imgs,
-                    mediaType,
-                    toolSchema,
-                    resolvedOcrModel.useTools(),
-                    resolvedOcrModel.disableThinking());
-        } else {
-            requestBody = resolvedOcrModel.ocrProvider().buildVisionRequestBody(
-                    resolvedOcrModel.modelId(),
-                    resolvedOcrModel.prompt(),
-                    Collections.singletonList(imageBytes),
-                    mediaType,
-                    toolSchema,
-                    resolvedOcrModel.useTools(),
-                    resolvedOcrModel.disableThinking());
+            return buildPdfFallbackRequest(resolvedOcrModel, imageBytes, expenseId);
         }
+        requestBody = resolvedOcrModel.ocrProvider().buildVisionRequestBody(
+                resolvedOcrModel.modelId(),
+                resolvedOcrModel.prompt(),
+                Collections.singletonList(imageBytes),
+                mediaType,
+                toolSchema,
+                resolvedOcrModel.useTools(),
+                resolvedOcrModel.disableThinking());
         return new OcrRequest(imageBytes, mediaType, requestBody);
+    }
+
+    private OcrRequest buildPdfFallbackRequest(OcrModelResolver.ResolvedOcrModel resolvedOcrModel,
+                                                byte[] pdfBytes, Long expenseId) throws IOException {
+        String pdfText = MediaUtils.extractPdfText(pdfBytes);
+        if (MediaUtils.hasUsableText(pdfText)) {
+            log.info("PDF for expense {} contains extractable text ({} chars) — using text-only LLM path",
+                    expenseId, pdfText.length());
+            Map<String, Object> requestBody = resolvedOcrModel.ocrProvider().buildTextRequestBody(
+                    resolvedOcrModel.modelId(),
+                    resolvedOcrModel.prompt(),
+                    pdfText,
+                    toolSchema,
+                    resolvedOcrModel.useTools(),
+                    resolvedOcrModel.disableThinking());
+            return new OcrRequest(pdfBytes, "application/pdf", requestBody);
+        }
+        log.info("PDF for expense {} appears image-based — falling back to vision path", expenseId);
+        List<byte[]> imgs = MediaUtils.convertPdfToImages(pdfBytes);
+        if (imgs.isEmpty()) throw new IOException("PDF contained no renderable pages");
+        Map<String, Object> requestBody = resolvedOcrModel.ocrProvider().buildVisionRequestBody(
+                resolvedOcrModel.modelId(),
+                resolvedOcrModel.prompt(),
+                imgs,
+                "image/jpeg",
+                toolSchema,
+                resolvedOcrModel.useTools(),
+                resolvedOcrModel.disableThinking());
+        return new OcrRequest(imgs.getFirst(), "image/jpeg", requestBody);
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -161,13 +169,20 @@ public class OcrService {
             OcrModelResolver.ResolvedOcrModel resolvedOcrModel = ocrModelResolver.resolveForUser(user);
             OcrRequest ocrRequest = buildRequestBody(resolvedOcrModel, imagePath, expenseId);
 
-            String currentResponseBody = callOcrApi(objectMapper.writeValueAsString(ocrRequest.requestBody()), expenseId, resolvedOcrModel);
-            if (currentResponseBody == null) return;
-
-            currentResponseBody = validateAndRetryToolCall(currentResponseBody, ocrRequest, expenseId, resolvedOcrModel);
-            if (currentResponseBody == null) return;
-
-            processOcrResponse(expenseId, currentResponseBody, resolvedOcrModel);
+            boolean directPdf = "application/pdf".equals(ocrRequest.mediaType())
+                    && resolvedOcrModel.provider() == AiProviderType.OPENAI
+                    && resolvedOcrModel.modelDefinition().isSupportsPdfInput();
+            ParsedReceiptDto parsed;
+            try {
+                parsed = requestAndParseReceipt(ocrRequest, expenseId, resolvedOcrModel);
+            } catch (IOException | IllegalStateException e) {
+                if (!directPdf) throw e;
+                log.warn("Direct PDF OCR failed for expense {}; retrying with local PDF processing: {}",
+                        expenseId, e.getMessage());
+                OcrRequest fallback = buildPdfFallbackRequest(resolvedOcrModel, ocrRequest.fileBytes(), expenseId);
+                parsed = requestAndParseReceipt(fallback, expenseId, resolvedOcrModel);
+            }
+            saveExpenseFromParsed(expenseId, parsed);
             aiUsageService.consume(user.getId(), com.delfino.expensetracker.model.AiUsageType.OCR);
             log.info("Successfully processed receipt for expense {}", expenseId);
 
@@ -175,6 +190,14 @@ public class OcrService {
             log.error("Failed to process receipt for expense {}", expenseId, e);
             markFailed(expenseId, e);
         }
+    }
+
+    private ParsedReceiptDto requestAndParseReceipt(OcrRequest request, Long expenseId,
+                                                     OcrModelResolver.ResolvedOcrModel model)
+            throws IOException, InterruptedException {
+        String response = callOcrApi(objectMapper.writeValueAsString(request.requestBody()), expenseId, model);
+        response = validateAndRetryToolCall(response, request, expenseId, model);
+        return parseOcrResponse(expenseId, response, model);
     }
 
     @SuppressWarnings("unchecked")
@@ -186,6 +209,7 @@ public class OcrService {
 
         for (int attempt = 0; attempt <= MAX_TOOL_RETRIES; attempt++) {
             JsonNode root = objectMapper.readTree(currentResponseBody);
+            if (root == null || root.isNull()) throw new IOException("OCR API returned an empty response");
             JsonNode assistantMsg = resolvedOcrModel.ocrProvider().extractAssistantMessage(root);
             ParsedReceiptDto args = resolvedOcrModel.ocrProvider().extractToolCallArgs(assistantMsg);
             boolean usedToolCall = args != null;
@@ -233,7 +257,6 @@ public class OcrService {
             Map<String, Object> correctionBody = new LinkedHashMap<>(ocrRequest.requestBody());
             correctionBody.put("messages", messages);
             String nextResponse = callOcrApi(objectMapper.writeValueAsString(correctionBody), expenseId, resolvedOcrModel);
-            if (nextResponse == null) return null;
             currentResponseBody = nextResponse;
         }
         return currentResponseBody;
@@ -284,14 +307,13 @@ public class OcrService {
                 .register(meterRegistry));
         if (response.statusCode() != 200) {
             log.error("OCR API returned non-200 status {} for expense {}. Body: {}", response.statusCode(), expenseId, responseBody);
-            markFailed(expenseId, new Exception(responseBody));
-            return null;
+            throw new IOException("OCR API returned status " + response.statusCode() + ": " + responseBody);
         }
         return responseBody;
     }
 
-    private void processOcrResponse(Long expenseId, String responseBody,
-                                    OcrModelResolver.ResolvedOcrModel resolvedOcrModel) throws JsonProcessingException {
+    private ParsedReceiptDto parseOcrResponse(Long expenseId, String responseBody,
+                                              OcrModelResolver.ResolvedOcrModel resolvedOcrModel) throws JsonProcessingException {
         JsonNode root = objectMapper.readTree(responseBody);
         JsonNode assistantMsg = resolvedOcrModel.ocrProvider().extractAssistantMessage(root);
 
@@ -302,8 +324,7 @@ public class OcrService {
                     dto.amount() != null ? dto.amount().toPlainString() : "N/A",
                     dto.currency() != null ? dto.currency() : "N/A",
                     dto.items() != null ? dto.items().size() : 0);
-            saveExpenseFromParsed(expenseId, dto);
-            return;
+            return dto;
         }
 
         // Fallback: parse content as JSON
@@ -317,13 +338,14 @@ public class OcrService {
 
         responseText = JsonUtils.stripMarkdownFences(responseText);
         dto = objectMapper.readValue(responseText, ParsedReceiptDto.class);
+        if (dto == null) throw new IllegalStateException("OCR response contains a null receipt");
         log.info("OCR parsed receipt for expense {}: amount={}, currency={}, items={}",
                 expenseId,
                 dto.amount() != null ? dto.amount().toPlainString() : "N/A",
                 dto.currency() != null ? dto.currency() : "N/A",
                 dto.items() != null ? dto.items().size() : 0);
 
-        saveExpenseFromParsed(expenseId, dto);
+        return dto;
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -496,4 +518,3 @@ public class OcrService {
         });
     }
 }
-

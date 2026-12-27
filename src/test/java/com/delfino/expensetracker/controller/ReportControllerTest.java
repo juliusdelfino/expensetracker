@@ -3,6 +3,7 @@ package com.delfino.expensetracker.controller;
 import com.delfino.expensetracker.BaseControllerTest;
 import com.delfino.expensetracker.model.Report;
 import com.delfino.expensetracker.model.ReportGroupBy;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
@@ -354,7 +355,7 @@ class ReportControllerTest extends BaseControllerTest {
         byte[] pdfBytes = result.getResponse().getContentAsByteArray();
         assertThat(new String(pdfBytes, 0, 4, StandardCharsets.US_ASCII)).isEqualTo("%PDF");
 
-        try (PDDocument document = PDDocument.load(pdfBytes)) {
+        try (PDDocument document = Loader.loadPDF(pdfBytes)) {
             String text = new PDFTextStripper().getText(document);
             assertThat(text)
                     .contains("Singapore Spending Report")
@@ -446,6 +447,5 @@ class ReportControllerTest extends BaseControllerTest {
         expenseRepository.save(expense);
     }
 }
-
 
 

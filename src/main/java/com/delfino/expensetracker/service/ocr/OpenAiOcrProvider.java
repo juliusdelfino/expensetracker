@@ -26,6 +26,16 @@ public class OpenAiOcrProvider implements OcrProvider {
     }
 
     @Override
+    public Map<String, Object> buildPdfRequestBody(String model, String prompt, byte[] pdfBytes,
+                                                    Map<String, Object> toolDef, boolean useTools, boolean disableThinking) {
+        String dataUrl = "data:application/pdf;base64," + Base64.getEncoder().encodeToString(pdfBytes);
+        List<Object> content = List.of(
+                Map.of("type", "file", "file", Map.of("filename", "receipt.pdf", "file_data", dataUrl)),
+                Map.of("type", "text", "text", prompt));
+        return buildRequestBody(model, content, toolDef, useTools, disableThinking);
+    }
+
+    @Override
     public Map<String, Object> buildVisionRequestBody(String model, String prompt,
                                                       List<byte[]> imageBytesList, String mediaType,
                                                       Map<String, Object> toolDef, boolean useTools, boolean disableThinking) {
@@ -39,26 +49,7 @@ public class OpenAiOcrProvider implements OcrProvider {
             ));
         }
 
-        Map<String, Object> message = new LinkedHashMap<>();
-        message.put("role", "user");
-        message.put("content", contentParts);
-
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", model);
-        body.put("messages", List.of(message));
-        if (useTools) {
-            body.put("tools", List.of(toolDef));
-            if (disableThinking) {
-                body.put("enable_thinking", false);
-                body.put("tool_choice", Map.of(
-                        "type", TYPE_FUNCTION,
-                        "function", Map.of("name", SUBMIT_RECEIPT)
-                ));
-            }
-        } else if (disableThinking) {
-            body.put("enable_thinking", false);
-        }
-        return body;
+        return buildRequestBody(model, contentParts, toolDef, useTools, disableThinking);
     }
 
     @Override
@@ -67,9 +58,14 @@ public class OpenAiOcrProvider implements OcrProvider {
         String truncated = pdfText.length() > 12_000 ? pdfText.substring(0, 12_000) + "\n[truncated]" : pdfText;
         String fullPrompt = prompt + "\n\nReceipt text:\n" + truncated;
 
+        return buildRequestBody(model, fullPrompt, toolDef, useTools, disableThinking);
+    }
+
+    private Map<String, Object> buildRequestBody(String model, Object content, Map<String, Object> toolDef,
+                                                  boolean useTools, boolean disableThinking) {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("role", "user");
-        message.put("content", fullPrompt);
+        message.put("content", content);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);

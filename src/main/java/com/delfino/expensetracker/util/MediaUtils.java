@@ -1,5 +1,6 @@
 package com.delfino.expensetracker.util;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
@@ -43,7 +44,7 @@ public final class MediaUtils {
 
     public static List<byte[]> convertPdfToImages(byte[] pdfBytes) throws IOException {
         List<byte[]> pages = new ArrayList<>();
-        try (PDDocument doc = PDDocument.load(pdfBytes)) {
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
             PDFRenderer renderer = new PDFRenderer(doc);
             int pageCount = doc.getNumberOfPages();
             for (int p = 0; p < pageCount; p++) {
@@ -57,7 +58,7 @@ public final class MediaUtils {
     }
 
     public static String extractPdfText(byte[] pdfBytes) {
-        try (PDDocument doc = PDDocument.load(pdfBytes)) {
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
             PDFTextStripper stripper = new PDFTextStripper();
             String text = stripper.getText(doc);
             return text != null ? text.trim() : "";
@@ -85,4 +86,3 @@ public final class MediaUtils {
         return ratio >= 0.85;
     }
 }
-

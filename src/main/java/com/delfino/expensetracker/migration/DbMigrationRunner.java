@@ -13,7 +13,6 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -32,7 +31,7 @@ import java.util.Set;
  *   --migrate.clear=true      (default: false) — TRUNCATE all PG tables before insert
  *
  * Prerequisites:
- *   - SQLite JDBC driver on the classpath (org.xerial:sqlite-jdbc, provided via pom.xml migrate profile).
+ *   - SQLite JDBC driver on the classpath (packaged with the application).
  *   - PostgreSQL schema already exists (run the app normally once so ddl-auto=update creates the tables).
  *   - The app exits automatically after migration completes.
  */
@@ -95,8 +94,7 @@ public class DbMigrationRunner implements CommandLineRunner {
                 if (clear && !dryRun) {
                     log.info("Clearing PostgreSQL tables...");
                     // Truncate in reverse dependency order
-                    List<String> reversed = new ArrayList<>(TABLES);
-                    Collections.reverse(reversed);
+                    List<String> reversed = new ArrayList<>(TABLES).reversed();
                     try (Statement st = pg.createStatement()) {
                         for (String table : reversed) {
                             if (tableExistsInPg(pg, table)) {
@@ -241,4 +239,3 @@ public class DbMigrationRunner implements CommandLineRunner {
         }
     }
 }
-

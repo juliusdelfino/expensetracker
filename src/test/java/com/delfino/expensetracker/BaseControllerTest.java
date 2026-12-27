@@ -27,9 +27,10 @@ import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.SpringApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -119,13 +120,17 @@ public abstract class BaseControllerTest {
     static {
         WIRE_MOCK = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
         WIRE_MOCK.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(WIRE_MOCK::stop));
+        SpringApplication.getShutdownHandlers().add(WIRE_MOCK::stop);
 
         try {
-            EMBEDDED_POSTGRES = EmbeddedPostgres.start();
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try { EMBEDDED_POSTGRES.close(); } catch (IOException ignored) {}
-            }));
+            EMBEDDED_POSTGRES = EmbeddedPostgres.builder().setRegisterShutdownHook(false).start();
+            SpringApplication.getShutdownHandlers().add(() -> {
+                try {
+                    EMBEDDED_POSTGRES.close();
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException("Failed to stop embedded PostgreSQL", e);
+                }
+            });
         } catch (IOException e) {
             throw new RuntimeException("Failed to start embedded PostgreSQL", e);
         }
@@ -427,6 +432,3 @@ public abstract class BaseControllerTest {
         expenseRepository.save(expense);
     }
 }
-
-
-

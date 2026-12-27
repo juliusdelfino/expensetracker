@@ -177,7 +177,7 @@ public class ChatService {
         String providerKey = resolvedChatModel.modelDefinition().getProvider().name();
         String modelId = resolvedChatModel.modelDefinition().getId();
         ChatClient chatClient = chatClients.computeIfAbsent(providerKey, ignored -> ChatClient.builder(resolvedChatModel.chatModel())
-                .defaultToolCallbacks(toolCallbackProvider)
+                .defaultTools(toolCallbackProvider)
                 .build());
 
         Timer.Sample sample = Timer.start(meterRegistry);
@@ -186,7 +186,7 @@ public class ChatService {
         try {
             String content = chatClient.prompt()
                     .system(systemPrompt)
-                    .options(resolvedChatModel.chatOptions())
+                    .options(resolvedChatModel.chatOptions().mutate())
                     .messages(conversationMessages)
                     .user(userMessage)
                     .call()
@@ -368,4 +368,3 @@ public class ChatService {
      */
     private record ProcessedResponse(String botText, List<Long> savedExpenseIds) {}
 }
-

@@ -13,6 +13,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -36,8 +37,8 @@ public class ReportPdfService {
     private static final float MARGIN = 42f;
     private static final float CONTENT_WIDTH = PAGE_SIZE.getWidth() - (MARGIN * 2);
     private static final float CELL_PADDING = 4f;
-    private static final PDFont FONT_REGULAR = PDType1Font.HELVETICA;
-    private static final PDFont FONT_BOLD = PDType1Font.HELVETICA_BOLD;
+    private static final PDFont FONT_REGULAR = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+    private static final PDFont FONT_BOLD = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter DATE_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final String FILTER_EXPENSE_IDS = "expenseIds";
@@ -55,16 +56,13 @@ public class ReportPdfService {
                 .orElse("USD");
 
         try (PDDocument document = new PDDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            PdfWriter writer = new PdfWriter(document);
-            try {
+            try (PdfWriter writer = new PdfWriter(document)) {
                 writeHeader(writer, report);
                 writeFilters(writer, report.filterSnapshot());
                 writeSummary(writer, report.summary(), baseCurrency);
                 writeInsights(writer, report.insights());
                 writeCharts(writer, report.charts(), baseCurrency);
                 writeExpenses(writer, report.expenses(), baseCurrency);
-            } finally {
-                writer.close();
             }
             document.save(output);
             return output.toByteArray();
@@ -408,6 +406,85 @@ public class ReportPdfService {
             cursorY -= spacing;
         }
 
+        private List<String> splitParagraphs(String text) {
+            String normalized = normalizeText(text);
+            String[] parts = normalized.split("\\r?\\n");
+            List<String> paragraphs = new ArrayList<>();
+            for (String part : parts) {
+                if (part.isBlank()) {
+                    paragraphs.add(" ");
+                } else {
+                    paragraphs.add(part.trim());
+                }
+            }
+            return paragraphs.isEmpty() ? List.of("") : paragraphs;
+        }
+
+        private List<String> wrapText(String text, PDFont font, float fontSize, float maxWidth) throws IOException {
+            String normalized = normalizeText(text);
+            if (normalized.isBlank()) {
+                return List.of(" ");
+            }
+
+            List<String> lines = new ArrayList<>();
+            String[] words = normalized.split("\\s+");
+            StringBuilder currentLine = new StringBuilder();
+
+            for (String word : words) {
+                String candidate = currentLine.isEmpty() ? word : currentLine + " " + word;
+                if (textWidth(candidate, font, fontSize) <= maxWidth) {
+                    currentLine.setLength(0);
+                    currentLine.append(candidate);
+                    continue;
+                }
+
+                if (!currentLine.isEmpty()) {
+                    lines.add(currentLine.toString());
+                    currentLine.setLength(0);
+                }
+
+                if (textWidth(word, font, fontSize) <= maxWidth) {
+                    currentLine.append(word);
+                    continue;
+                }
+
+                List<String> chunks = splitLongWord(word, font, fontSize, maxWidth);
+                for (int i = 0; i < chunks.size() - 1; i++) {
+                    lines.add(chunks.get(i));
+                }
+                currentLine.append(chunks.get(chunks.size() - 1));
+            }
+
+            if (!currentLine.isEmpty()) {
+                lines.add(currentLine.toString());
+            }
+            return lines.isEmpty() ? List.of(" ") : lines;
+        }
+
+        private List<String> splitLongWord(String word, PDFont font, float fontSize, float maxWidth) throws IOException {
+            List<String> lines = new ArrayList<>();
+            StringBuilder chunk = new StringBuilder();
+            for (char ch : word.toCharArray()) {
+                String candidate = chunk + String.valueOf(ch);
+                if (textWidth(candidate, font, fontSize) <= maxWidth || chunk.isEmpty()) {
+                    chunk.setLength(0);
+                    chunk.append(candidate);
+                } else {
+                    lines.add(chunk.toString());
+                    chunk.setLength(0);
+                    chunk.append(ch);
+                }
+            }
+            if (!chunk.isEmpty()) {
+                lines.add(chunk.toString());
+            }
+            return lines;
+        }
+
+        private float textWidth(String text, PDFont font, float fontSize) throws IOException {
+            return font.getStringWidth(normalizeText(text)) / 1000f * fontSize;
+        }
+
         @Override
         public void close() throws IOException {
             if (contentStream != null) {
@@ -416,86 +493,6 @@ public class ReportPdfService {
             }
         }
     }
-
-    private List<String> splitParagraphs(String text) {
-        String normalized = normalizeText(text);
-        String[] parts = normalized.split("\\r?\\n");
-        List<String> paragraphs = new ArrayList<>();
-        for (String part : parts) {
-            if (part.isBlank()) {
-                paragraphs.add(" ");
-            } else {
-                paragraphs.add(part.trim());
-            }
-        }
-        return paragraphs.isEmpty() ? List.of("") : paragraphs;
-    }
-
-    private List<String> wrapText(String text, PDFont font, float fontSize, float maxWidth) throws IOException {
-        String normalized = normalizeText(text);
-        if (normalized.isBlank()) {
-            return List.of(" ");
-        }
-
-        List<String> lines = new ArrayList<>();
-        String[] words = normalized.split("\\s+");
-        StringBuilder currentLine = new StringBuilder();
-
-        for (String word : words) {
-            String candidate = currentLine.length() == 0 ? word : currentLine + " " + word;
-            if (textWidth(candidate, font, fontSize) <= maxWidth) {
-                currentLine.setLength(0);
-                currentLine.append(candidate);
-                continue;
-            }
-
-            if (currentLine.length() > 0) {
-                lines.add(currentLine.toString());
-                currentLine.setLength(0);
-            }
-
-            if (textWidth(word, font, fontSize) <= maxWidth) {
-                currentLine.append(word);
-                continue;
-            }
-
-            List<String> chunks = splitLongWord(word, font, fontSize, maxWidth);
-            for (int i = 0; i < chunks.size() - 1; i++) {
-                lines.add(chunks.get(i));
-            }
-            currentLine.append(chunks.get(chunks.size() - 1));
-        }
-
-        if (currentLine.length() > 0) {
-            lines.add(currentLine.toString());
-        }
-        return lines.isEmpty() ? List.of(" ") : lines;
-    }
-
-    private List<String> splitLongWord(String word, PDFont font, float fontSize, float maxWidth) throws IOException {
-        List<String> lines = new ArrayList<>();
-        StringBuilder chunk = new StringBuilder();
-        for (char ch : word.toCharArray()) {
-            String candidate = chunk + String.valueOf(ch);
-            if (textWidth(candidate, font, fontSize) <= maxWidth || chunk.length() == 0) {
-                chunk.setLength(0);
-                chunk.append(candidate);
-            } else {
-                lines.add(chunk.toString());
-                chunk.setLength(0);
-                chunk.append(ch);
-            }
-        }
-        if (chunk.length() > 0) {
-            lines.add(chunk.toString());
-        }
-        return lines;
-    }
-
-    private float textWidth(String text, PDFont font, float fontSize) throws IOException {
-        return font.getStringWidth(normalizeText(text)) / 1000f * fontSize;
-    }
 }
-
 
 

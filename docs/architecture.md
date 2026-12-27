@@ -69,7 +69,18 @@ Controller → Service → Repository → Database
 ## External Integrations
 
 - **Nominatim** (OpenStreetMap) for geocoding/store address lookup.
-- **Ollama / OpenAI** via Spring AI for receipt OCR/parsing.
+- **Ollama / OpenAI-compatible APIs** for receipt OCR/parsing.
 - **MCP Server** exposed via WebMVC SSE transport.
 
-
+For Model Studio in Frankfurt, set `APP_AI_OPENAI_OCR_URL` to
+`https://<workspace-id>.eu-central-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions`
+and configure the workspace API key with `LLM_API_KEY`. The `qwen3.8-flash` model
+has `supports-pdf-input: true` in the model catalog: receipt PDFs are sent as
+Base64 file content to that endpoint. Enable this property for other `OPENAI`
+models only when both the selected model and endpoint support PDF file input;
+it defaults to false. On request or response parsing failure, OCR retries using
+local PDF text extraction or rendered page images. Ollama continues to use that
+local processing. Sending PDFs to a remote provider has privacy implications and
+Model Studio charges for PDF parsing as well as model tokens; retries can incur
+additional charges. See the [PDF documentation](https://www.alibabacloud.com/help/en/model-studio/pdf-understanding)
+and [regional endpoints](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions).

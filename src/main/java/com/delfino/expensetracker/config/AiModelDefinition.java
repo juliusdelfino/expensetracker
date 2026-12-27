@@ -7,6 +7,7 @@ public class AiModelDefinition {
     private AiProviderType provider;
     private boolean supportsChat;
     private boolean supportsOcr;
+    private boolean supportsPdfInput;
 
     public String getId() {
         return id;
@@ -47,5 +48,12 @@ public class AiModelDefinition {
     public void setSupportsOcr(boolean supportsOcr) {
         this.supportsOcr = supportsOcr;
     }
-}
 
+    public boolean isSupportsPdfInput() {
+        return supportsPdfInput;
+    }
+
+    public void setSupportsPdfInput(boolean supportsPdfInput) {
+        this.supportsPdfInput = supportsPdfInput;
+    }
+}

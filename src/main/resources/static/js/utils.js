@@ -43,7 +43,7 @@ function loadExternalScriptOnce(src) {
 
 async function ensureChartJsLoaded() {
     if (typeof window.Chart !== 'undefined') return;
-    await loadExternalScriptOnce('https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js');
+    await loadExternalScriptOnce('https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.min.js');
 }
 
 async function ensureLeafletLoaded() {
@@ -57,7 +57,7 @@ async function ensureDashboardLibraries() {
 
 async function ensureMarkedLoaded() {
     if (typeof window.marked !== 'undefined') return;
-    await loadExternalScriptOnce('https://cdn.jsdelivr.net/npm/marked@12/marked.min.js');
+    await loadExternalScriptOnce('https://cdn.jsdelivr.net/npm/marked@18.4.2/lib/marked.umd.js');
 }
 
 // ---- ESC key handler registry for dialogs ----
@@ -576,5 +576,4 @@ function renderPrivacy(app) {
         <a href="mailto:admin@rizibo.com">admin@rizibo.com</a></p>
     </div>`;
 }
-
 
