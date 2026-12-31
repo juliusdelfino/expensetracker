@@ -574,6 +574,11 @@ async function openExpenseDetailsDialog(expenseId) {
                     <label>Receipt Number</label>
                     <input type="text" class="form-control" id="dlgExpReceipt" value="${esc(e.receiptNumber)}">
                 </div>
+                ${e.type === 'MANUAL' ? `<div class="form-group">
+                    <label for="dlgReceiptFile">${e.imagePath ? 'Replace receipt' : 'Add receipt'} (image or PDF)</label>
+                    <input type="file" class="form-control" id="dlgReceiptFile" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf">
+                    ${e.imagePath ? `<label><input type="checkbox" id="dlgRemoveReceipt"> Remove current receipt</label>` : ''}
+                </div>` : ''}
                 <div class="form-group"><label>Tags</label>
                     <div class="tags-container" id="dlgExpTagsContainer">
                         <input type="text" class="tag-input" id="dlgExpTagInput" placeholder="Add tag...">
@@ -602,6 +607,12 @@ async function openExpenseDetailsDialog(expenseId) {
 }
 
 async function saveExpenseDetailsDialog(expenseId) {
+    const receipt = document.getElementById('dlgReceiptFile')?.files[0];
+    const removeReceipt = document.getElementById('dlgRemoveReceipt')?.checked;
+    if (receipt && removeReceipt) {
+        toast('Choose either a replacement receipt or removal, not both.', 'error');
+        return;
+    }
     commitPendingTag('dlgExpTagInput', window._dlgExpTags || []);
     const transactionDatetime = getDateTimeForApi('dlgExpDateDisplay', 'dlgExpDate');
     const updates = {
@@ -616,7 +627,25 @@ async function saveExpenseDetailsDialog(expenseId) {
     const exRate = (document.getElementById('dlgExpExRate').value || '').trim();
     if (exRate) updates.exchangeRate = parseFloat(exRate);
 
-    await api(`/api/expenses/${expenseId}`, { method: 'PUT', body: updates });
+    let detailsSaved = false;
+    try {
+        const result = await apiResult(`/api/expenses/${expenseId}`, { method: 'PUT', body: updates });
+        if (!result.ok) { toast(esc(result.data?.error || 'Expense update failed'), 'error'); return; }
+        detailsSaved = true;
+        if (receipt || removeReceipt) {
+            const fd = receipt ? new FormData() : null;
+            if (fd) fd.append('file', receipt);
+            const receiptResult = await apiResult(`/api/expenses/${expenseId}/receipt`,
+                receipt ? { method: 'POST', body: fd } : { method: 'DELETE' });
+            if (!receiptResult.ok) {
+                toast(`Expense details saved, but receipt update failed: ${esc(receiptResult.data?.error || 'Please retry')}`, 'error');
+                return;
+            }
+        }
+    } catch (error) {
+        toast(detailsSaved ? 'Expense details saved, but receipt update failed. Please retry.' : 'Expense update failed. Please retry.', 'error');
+        return;
+    }
     toast('Expense updated!', 'success');
     window._allExpenseCategories = null;
     closeExpenseDetailsDialog();

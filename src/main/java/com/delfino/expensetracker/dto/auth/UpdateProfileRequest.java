@@ -7,4 +7,5 @@ public record UpdateProfileRequest(
         String baseCity,
         String baseCountry,
         String aiModel,
-        String password) {}
+        String password,
+        String username) {}

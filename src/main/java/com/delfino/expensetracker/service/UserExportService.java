@@ -9,6 +9,7 @@ import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
 import com.delfino.expensetracker.repository.StoreRepository;
 import com.delfino.expensetracker.repository.UserRepository;
+import com.delfino.expensetracker.util.ReceiptStorageUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -16,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -78,6 +80,7 @@ public class UserExportService {
      * Build the full export archive and return it as a byte array.
      * Only includes active (non-deleted) expenses.
      */
+    @Transactional(readOnly = true)
     public byte[] buildExportZip(long userId) throws IOException {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new IllegalStateException("User not found"));
@@ -136,28 +139,29 @@ public class UserExportService {
 
             // Receipt images
             int receiptCount = 0;
+            Set<String> exportedReceipts = new HashSet<>();
             for (Expense e : expenses) {
                 if (e.getImagePath() != null && !e.getImagePath().isBlank()) {
-                    Path img = Path.of(e.getImagePath());
-                    if (Files.exists(img)) {
-                        writeZipEntry(zos, "receipts/" + img.getFileName(), Files.readAllBytes(img));
+                    Path img = ReceiptStorageUtils.resolveStoredPath(dataDir, e.getImagePath());
+                    String entryName = "receipts/" + img.getFileName();
+                    if (Files.isRegularFile(img) && exportedReceipts.add(entryName)) {
+                        writeZipEntry(zos, entryName, Files.readAllBytes(img));
                         receiptCount++;
                     }
                 }
             }
 
-            // Attachment directories
+            // Include referenced files, including attachments shared by duplicated expenses.
             int attachmentCount = 0;
             for (Expense e : expenses) {
                 if (e.getUrlId() == null) continue;
-                Path attachDir = Path.of(dataDir, "attachments", e.getUrlId());
-                if (!Files.isDirectory(attachDir)) continue;
-                try (var stream = Files.list(attachDir)) {
-                    for (Path f : stream.toList()) {
-                        if (Files.isRegularFile(f)) {
-                            writeZipEntry(zos, "attachments/" + e.getUrlId() + "/" + f.getFileName(), Files.readAllBytes(f));
-                            attachmentCount++;
-                        }
+                Set<String> exportedNames = new HashSet<>();
+                for (String attachment : e.getAttachments()) {
+                    Path file = ReceiptStorageUtils.resolveStoredPath(dataDir, attachment);
+                    String filename = file.getFileName().toString();
+                    if (Files.isRegularFile(file) && exportedNames.add(filename)) {
+                        writeZipEntry(zos, "attachments/" + e.getUrlId() + "/" + filename, Files.readAllBytes(file));
+                        attachmentCount++;
                     }
                 }
             }
@@ -221,4 +225,3 @@ public class UserExportService {
         return val;
     }
 }
-

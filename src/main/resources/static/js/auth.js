@@ -2,6 +2,22 @@
    Expense Tracker - Auth (Login/Register)
    ============================================ */
 
+const PASSWORD_REQUIREMENTS = 'At least 8 characters and at most 72 UTF-8 bytes, including an ASCII uppercase letter, lowercase letter, number, and symbol (such as ! or @).';
+
+function validateNewPassword(password, confirmation) {
+    if (Array.from(password).length < 8 || new TextEncoder().encode(password).length > 72
+        || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)
+        || !/[!-/:-@[-`{-~]/.test(password)) {
+        toast(PASSWORD_REQUIREMENTS, 'error');
+        return false;
+    }
+    if (password !== confirmation) {
+        toast('Passwords do not match.', 'error');
+        return false;
+    }
+    return true;
+}
+
 function renderLogin(app) {
     document.getElementById('navbar').style.display = 'none';
     app.innerHTML = `
@@ -24,6 +40,7 @@ function renderLogin(app) {
                     <i class="fa-solid fa-right-to-bracket"></i> Login
                 </button>
             </form>
+            <div id="googleLoginSection"></div>
             <p class="auth-switch">Don't have an account? <a href="#/register">Register</a></p>
         </div>
     </div>`;
@@ -35,6 +52,94 @@ function renderLogin(app) {
         }});
         if (data && data.userId) { toast('Welcome back!', 'success'); navigate('#/dashboard'); }
         else toast(data?.error || 'Login failed', 'error');
+    };
+    const googleError = new URLSearchParams(window.location.hash.split('?')[1] || '').get('google');
+    if (googleError) toast('Google sign-in failed. Please try again.', 'error');
+    api('/api/auth/google/status', { noAuthRedirect: true }).then(status => {
+        const section = document.getElementById('googleLoginSection');
+        if (!section || !status?.enabled) return;
+        section.innerHTML = `<button type="button" class="btn btn-outline" style="width:100%;margin-top:1rem" id="googleLoginBtn"><i class="fa-brands fa-google"></i> Login with Google</button>`;
+        document.getElementById('googleLoginBtn').onclick = async () => {
+            window.location.assign('/oauth2/authorization/google');
+        };
+    });
+}
+
+async function renderGoogleSignup(app) {
+    document.getElementById('navbar').style.display = 'none';
+    let result;
+    try {
+        result = await apiResult('/api/auth/google/signup', { noAuthRedirect: true, cache: 'no-store' });
+    } catch (e) {
+        app.innerHTML = `<div class="auth-container"><div class="card">
+            <h2 class="card-title">Google sign-up unavailable</h2>
+            <p>Could not reach the server. Please try again.</p>
+            <a href="#/login" class="btn btn-primary">Back to login</a>
+        </div></div>`;
+        return;
+    }
+    if (!result.ok) {
+        app.innerHTML = `<div class="auth-container"><div class="card">
+            <h2 class="card-title">Google sign-up unavailable</h2>
+            <p>Your sign-up session may have expired. Please sign in with Google again.</p>
+            <a href="#/login" class="btn btn-primary">Back to login</a>
+        </div></div>`;
+        return;
+    }
+    const pending = result.data;
+    app.innerHTML = `
+    <div class="auth-container"><div class="card">
+        <h2 class="card-title">Create your account</h2>
+        <form id="googleSignupForm">
+            <div class="form-group">
+                <label for="googleUsername">Username</label>
+                <input type="text" class="form-control" id="googleUsername" value="${esc(pending.username)}" maxlength="100" required>
+            </div>
+            <div class="form-group">
+                <label for="googleEmail">Email</label>
+                <input type="email" class="form-control" id="googleEmail" value="${esc(pending.email)}" maxlength="100">
+            </div>
+            <div class="form-group">
+                <label style="display:flex;align-items:flex-start;gap:0.5rem;font-weight:normal;cursor:pointer;">
+                    <input type="checkbox" id="googleSignupAgree" required style="margin-top:3px;flex-shrink:0;">
+                    <span>I have read and agree to the <a href="#/terms" target="_blank">Terms of Service</a> and <a href="#/privacy" target="_blank">Privacy Policy</a></span>
+                </label>
+            </div>
+            <div id="googleSignupError" role="alert" style="color:var(--danger);margin-bottom:0.75rem;"></div>
+            <button type="submit" class="btn btn-primary" id="googleSignupSubmit" style="width:100%">Create account</button>
+        </form>
+        <p class="auth-switch"><a href="#/login">Back to login</a></p>
+    </div></div>`;
+    document.getElementById('googleSignupForm').onsubmit = async event => {
+        event.preventDefault();
+        const error = document.getElementById('googleSignupError');
+        const button = document.getElementById('googleSignupSubmit');
+        error.textContent = '';
+        if (!document.getElementById('googleSignupAgree').checked) {
+            error.textContent = 'You must agree to the Terms of Service and Privacy Policy.';
+            return;
+        }
+        button.disabled = true;
+        try {
+            const response = await apiResult('/api/auth/google/signup', {
+                method: 'POST', noAuthRedirect: true,
+                body: {
+                    username: document.getElementById('googleUsername').value,
+                    email: document.getElementById('googleEmail').value,
+                    agreed: true,
+                    token: pending.token
+                }
+            });
+            if (!response.ok) {
+                error.textContent = response.data?.error || 'Could not create your account. Please try again.';
+                return;
+            }
+            navigate('#/dashboard');
+        } catch (e) {
+            error.textContent = 'Could not reach the server. Please try again.';
+        } finally {
+            button.disabled = false;
+        }
     };
 }
 
@@ -50,8 +155,13 @@ function renderRegister(app) {
                     <input type="text" class="form-control" id="regUsername" maxlength="100" required>
                 </div>
                 <div class="form-group">
-                    <label>Password</label>
-                    <input type="password" class="form-control" id="regPassword" required>
+                    <label for="regPassword">Password</label>
+                    <input type="password" class="form-control" id="regPassword" autocomplete="new-password" aria-describedby="regPasswordHelp" required>
+                    <div class="form-help" id="regPasswordHelp">${PASSWORD_REQUIREMENTS}</div>
+                </div>
+                <div class="form-group">
+                    <label for="regPasswordConfirm">Confirm Password</label>
+                    <input type="password" class="form-control" id="regPasswordConfirm" autocomplete="new-password" required>
                 </div>
                 <div class="form-row">
                     <div class="form-group">
@@ -92,6 +202,7 @@ function renderRegister(app) {
             toast('You must agree to the Terms of Service and Privacy Policy to register.', 'error');
             return;
         }
+        if (!validateNewPassword(document.getElementById('regPassword').value, document.getElementById('regPasswordConfirm').value)) return;
         const data = await api('/api/auth/register', { method: 'POST', body: {
             username: document.getElementById('regUsername').value,
             password: document.getElementById('regPassword').value,
@@ -114,13 +225,20 @@ async function renderProfile(app) {
     const tabMap = { profile: 'account', trash: 'data', danger: 'account' };
     const activeTab = tabMap[rawTab] || rawTab;
 
-    const [user, aiModels, aiStatus, summary] = await Promise.all([
+    const [user, aiModels, aiStatus, summary, google] = await Promise.all([
         api('/api/auth/me'),
         loadAiModels(),
         loadAiStatus(),
-        api('/api/user/account/summary')
+        api('/api/user/account/summary'),
+        api('/api/auth/google/status')
     ]);
     if (!user) return;
+    user.google = google;
+    const googleResult = hashParams.get('google');
+    if (googleResult) {
+        toast(googleResult === 'linked' ? 'Google account linked.' : 'Google account linking failed.', googleResult === 'linked' ? 'success' : 'error');
+        history.replaceState(null, '', '#/profile?tab=account');
+    }
     const currentTheme = getTheme();
     const selectableModels = (aiModels?.models || []).filter(model => model.supportsChat || model.supportsOcr);
     const selectedAiModel = user.aiModel || '';
@@ -180,7 +298,7 @@ function renderAccountTabContent(tab, user, selectableModels, selectedAiModel, a
             <form id="profileForm">
                 <div class="form-group">
                     <label>Username</label>
-                    <input type="text" class="form-control" value="${esc(user.username)}" disabled>
+                    <input type="text" class="form-control" id="pUsername" value="${esc(user.username)}" maxlength="100" required>
                 </div>
                 <div class="form-group">
                     <label>Email</label>
@@ -208,14 +326,27 @@ function renderAccountTabContent(tab, user, selectableModels, selectedAiModel, a
                     </div>
                 </div>
                 <div class="form-group">
-                    <label>New Password <span style="font-weight:normal;color:var(--text-secondary)">(leave blank to keep current)</span></label>
-                    <input type="password" class="form-control" id="pPassword">
+                    <label for="pPassword">New Password <span style="font-weight:normal;color:var(--text-secondary)">(leave blank to keep current)</span></label>
+                    <input type="password" class="form-control" id="pPassword" autocomplete="new-password" aria-describedby="pPasswordHelp">
+                    <div class="form-help" id="pPasswordHelp">${PASSWORD_REQUIREMENTS}</div>
+                </div>
+                <div class="form-group">
+                    <label for="pPasswordConfirm">Confirm New Password</label>
+                    <input type="password" class="form-control" id="pPasswordConfirm" autocomplete="new-password">
                 </div>
                 <button type="submit" class="btn btn-primary" style="width:100%">
                     <i class="fa-solid fa-save"></i> Save Changes
                 </button>
             </form>
         </div>
+        ${user.google?.enabled ? `
+        <div class="card">
+            <h2 class="card-title"><i class="fa-brands fa-google"></i> Google sign-in</h2>
+            ${user.google.linked ? '<p>Google account linked.</p><p class="form-help">Set a password above before deleting your account.</p>' : `
+            <p>Link Google to this account after confirming your current password.</p>
+            <input type="password" id="googleLinkPassword" class="form-control" autocomplete="current-password" placeholder="Current password">
+            <button type="button" id="googleLinkBtn" class="btn btn-outline" style="margin-top:0.75rem;">Link Google account</button>`}
+        </div>` : ''}
         <div class="card account-danger-zone" style="margin-top:0;">
             <h2 class="card-title" style="color:var(--danger)"><i class="fa-solid fa-triangle-exclamation"></i> Danger Zone</h2>
             <p style="color:var(--text-secondary); margin-bottom:1.25rem;">
@@ -346,13 +477,17 @@ function bindAccountTabHandlers(tab, app, user) {
         if (form) {
             form.onsubmit = async (ev) => {
                 ev.preventDefault();
+                const password = document.getElementById('pPassword').value;
+                const confirmation = document.getElementById('pPasswordConfirm').value;
+                if ((password || confirmation) && !validateNewPassword(password, confirmation)) return;
                 const body = {
+                    username: document.getElementById('pUsername').value,
                     email: document.getElementById('pEmail').value,
                     phoneNumber: document.getElementById('pPhone').value,
                     baseCurrency: document.getElementById('pCurrency').value,
                     baseCity: document.getElementById('pBaseCity').value,
                     baseCountry: document.getElementById('pBaseCountry').value,
-                    password: document.getElementById('pPassword').value
+                    password
                 };
                 const result = await api('/api/user/profile', { method: 'PUT', body });
                 if (result?.error) { toast(result.error, 'error'); return; }
@@ -362,6 +497,14 @@ function bindAccountTabHandlers(tab, app, user) {
             };
             populateCurrencyDatalist('pCurrencyList', 'pCurrency', user.baseCurrency);
         }
+        const linkButton = document.getElementById('googleLinkBtn');
+        if (linkButton) linkButton.onclick = async () => {
+            const password = document.getElementById('googleLinkPassword').value;
+            if (!password) { toast('Enter your current password.', 'error'); return; }
+            const result = await apiResult('/api/auth/google/link', { method: 'POST', noAuthRedirect: true, body: { password } });
+            if (!result.ok) { toast(result.data?.error || 'Could not link Google.', 'error'); return; }
+            window.location.assign('/oauth2/authorization/google');
+        };
 
         // Danger Zone
         const passwordInput = document.getElementById('dangerPassword');

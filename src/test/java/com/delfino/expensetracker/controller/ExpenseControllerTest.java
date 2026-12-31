@@ -762,10 +762,17 @@ class ExpenseControllerTest extends BaseControllerTest {
         Expense expense = createTestExpense(user.getId(), "Food", BigDecimal.TEN, "USD");
         MockHttpSession session = loginAs("alice", "pass");
 
-        mockMvc.perform(delete("/api/expenses/" + expense.getUrlId() + "/attachments/nonexistent.pdf")
+        mockMvc.perform(multipart("/api/expenses/" + expense.getUrlId() + "/attachments")
+                        .file(new MockMultipartFile("file", "receipt.pdf", "application/pdf", "pdf-data".getBytes()))
+                        .session(session))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/expenses/" + expense.getUrlId() + "/attachments/receipt.pdf")
                         .session(session))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value("Attachment removed"));
+        mockMvc.perform(delete("/api/expenses/" + expense.getUrlId() + "/attachments/nonexistent.pdf")
+                        .session(session))
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -869,5 +876,4 @@ class ExpenseControllerTest extends BaseControllerTest {
                 .andExpect(status().isOk());
     }
 }
-
 

@@ -205,7 +205,7 @@ public class ExpenseController {
             return ResponseEntity.status(404).body(new ErrorResponse("Expense not found"));
         }
 
-        int safeLimit = Math.max(1, Math.min(limit, 30));
+        int safeLimit = Math.clamp(limit, 1, 30);
         Map<Long, Store> storeMap = expenseService.getStoreMapForUser(userId);
         Store currentStore = expense.getStoreId() != null ? storeMap.get(expense.getStoreId()) : null;
         String currentStoreName = normalizeStoreName(currentStore != null ? currentStore.getName() : null);
@@ -401,17 +401,32 @@ public class ExpenseController {
     @PostMapping("/{expenseUrlId}/attachments")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<AttachmentPathResponse> addAttachment(@PathVariable String expenseUrlId,
-                                           @RequestParam("file") MultipartFile file) throws IOException {
-        String path = expenseService.addAttachment(expenseUrlId, file.getOriginalFilename(), file.getBytes());
+                                           @RequestParam("file") MultipartFile file, UserToken userToken) throws IOException {
+        String path = expenseService.addAttachment(expenseUrlId, userToken.getUserId(), file.getOriginalFilename(), file.getBytes());
         return ResponseEntity.ok(new AttachmentPathResponse(path));
     }
 
     @DeleteMapping("/{expenseUrlId}/attachments/{filename}")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<MessageResponse> removeAttachment(@PathVariable String expenseUrlId,
-                                              @PathVariable String filename) throws IOException {
-        expenseService.removeAttachment(expenseUrlId, filename);
+                                              @PathVariable String filename, UserToken userToken) {
+        expenseService.removeAttachment(expenseUrlId, userToken.getUserId(), filename);
         return ResponseEntity.ok(new MessageResponse("Attachment removed"));
+    }
+
+    @PostMapping("/{expenseUrlId}/receipt")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<MessageResponse> setManualReceipt(@PathVariable String expenseUrlId,
+            @RequestParam("file") MultipartFile file, UserToken userToken) throws IOException {
+        expenseService.setManualReceipt(expenseUrlId, userToken.getUserId(), file.getBytes());
+        return ResponseEntity.ok(new MessageResponse("Receipt updated"));
+    }
+
+    @DeleteMapping("/{expenseUrlId}/receipt")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<MessageResponse> removeManualReceipt(@PathVariable String expenseUrlId, UserToken userToken) {
+        expenseService.removeManualReceipt(expenseUrlId, userToken.getUserId());
+        return ResponseEntity.ok(new MessageResponse("Receipt removed"));
     }
 
     // --- Export ---
@@ -666,7 +681,9 @@ public class ExpenseController {
         e.setTags(r.getTags());
         e.setNotes(r.getNotes());
         e.setExchangeRate(r.getExchangeRate());
-        if (r.getAttachments() != null) e.setAttachments(r.getAttachments());
+        if (r.getAttachments() != null && !r.getAttachments().isEmpty()) {
+            throw new IllegalArgumentException("Upload attachments through the attachment endpoint");
+        }
         return e;
     }
 
@@ -751,4 +768,3 @@ public class ExpenseController {
         return val;
     }
 }
-

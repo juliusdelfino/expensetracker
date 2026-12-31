@@ -3,12 +3,15 @@ package com.delfino.expensetracker.service;
 import com.delfino.expensetracker.model.Expense;
 import com.delfino.expensetracker.repository.ExpenseItemRepository;
 import com.delfino.expensetracker.repository.ExpenseRepository;
+import com.delfino.expensetracker.util.ReceiptStorageUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,7 +21,7 @@ import java.util.List;
 
 /**
  * Handles permanent deletion and restore of soft-deleted (trashed) expenses,
- * including cleanup of associated receipt files and attachment directories.
+ * including cleanup of associated receipt and attachment files.
  */
 @Service
 public class UserTrashService {
@@ -79,8 +82,9 @@ public class UserTrashService {
         for (Expense e : toDelete) {
             deleteFiles(e);
             expenseItemRepository.deleteByExpenseId(e.getId());
+            expenseRepository.delete(e);
+            expenseRepository.flush();
         }
-        expenseRepository.deleteAll(toDelete);
         log.info("Bulk purged {} trashed expenses for user {}", toDelete.size(), userId);
         return toDelete.size();
     }
@@ -103,34 +107,41 @@ public class UserTrashService {
     // --- private helpers ---
 
     private void deleteFiles(Expense expense) {
-        // Delete scanned receipt image
+        // Duplicated expenses can reference the same receipt and attachments.
         if (expense.getImagePath() != null && !expense.getImagePath().isBlank()) {
-            try {
-                Files.deleteIfExists(Path.of(expense.getImagePath()));
-            } catch (IOException e) {
-                log.warn("Could not delete receipt image for expense {}: {}", expense.getUrlId(), e.getMessage());
+            if (expenseRepository.countByImagePath(expense.getImagePath()) <= 1) {
+                Path path = ReceiptStorageUtils.resolveStoredPath(dataDir, expense.getImagePath());
+                if (path.startsWith(Path.of(dataDir, "receipts").toAbsolutePath().normalize())) {
+                    deleteAfterCommit(path);
+                } else {
+                    log.warn("Cannot delete receipt outside storage directory: {}", path);
+                }
             }
         }
-        // Delete attachments directory
-        if (expense.getUrlId() != null) {
-            Path attachDir = Path.of(dataDir, "attachments", expense.getUrlId());
-            deleteDirectoryQuietly(attachDir);
+        Path attachmentRoot = Path.of(dataDir, "attachments").toAbsolutePath().normalize();
+        if (expense.getAttachments() != null) {
+            for (String storedPath : expense.getAttachments()) {
+                if (expenseRepository.countByAttachmentPath(storedPath) > 1) continue;
+                Path path = ReceiptStorageUtils.resolveStoredPath(dataDir, storedPath);
+                if (!path.startsWith(attachmentRoot)) {
+                    log.warn("Cannot delete attachment outside storage directory: {}", path);
+                    continue;
+                }
+                deleteAfterCommit(path);
+            }
         }
     }
 
-    private void deleteDirectoryQuietly(Path dir) {
-        if (!Files.exists(dir)) return;
-        try {
-            Files.walk(dir)
-                    .sorted(Comparator.reverseOrder())
-                    .forEach(p -> {
-                        try { Files.deleteIfExists(p); } catch (IOException e) {
-                            log.warn("Could not delete {}: {}", p, e.getMessage());
-                        }
-                    });
-        } catch (IOException e) {
-            log.warn("Could not delete attachment dir {}: {}", dir, e.getMessage());
-        }
+    private void deleteAfterCommit(Path path) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    log.warn("Could not delete file {}: {}", path, e.getMessage());
+                }
+            }
+        });
     }
 }
-

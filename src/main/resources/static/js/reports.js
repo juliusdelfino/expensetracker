@@ -80,10 +80,6 @@ async function renderReportsPage(app) {
             </div>
         </div>
 
-        <div class="reports-list-header">
-            <h3 class="card-title"><i class="fa-solid fa-folder-open"></i> Saved Reports</h3>
-            <span class="reports-count">${reports.length} report${reports.length !== 1 ? 's' : ''}</span>
-        </div>
         <div id="reportsList">${renderReportsListCards(reports)}</div>
     </div>`;
 
@@ -103,22 +99,23 @@ function renderReportsListCards(reports) {
         </div>`;
     }
 
+    const reportDetails = report => `
+        <div class="report-card-title-row">
+            <span class="report-card-icon"><i class="fa-solid fa-chart-line"></i></span>
+            <div class="report-card-title">${esc(report.title)}</div>
+        </div>
+        <div class="report-card-meta">
+            <span><i class="fa-solid fa-layer-group"></i> ${esc(formatGroupBy(report.groupBy))}</span>
+            <span><i class="fa-solid fa-wallet"></i> ${esc(formatMoney(report.totalAmount, currentUser?.baseCurrency || 'USD'))}</span>
+            <span><i class="fa-solid fa-receipt"></i> ${report.expenseCount || 0} expense${report.expenseCount === 1 ? '' : 's'}</span>
+        </div>`;
+
     return `<div class="reports-list-grid">${reports.map(report => `
         <div class="report-card report-card-clickable" role="link" tabindex="0"
              onclick="navigate('#/reports/${report.id}')"
              onkeydown="if(event.key==='Enter' || event.key===' '){ event.preventDefault(); navigate('#/reports/${report.id}'); }">
             <div class="report-card-top">
-                <div>
-                    <div class="report-card-title-row">
-                        <span class="report-card-icon"><i class="fa-solid fa-chart-line"></i></span>
-                        <div class="report-card-title">${esc(report.title)}</div>
-                    </div>
-                    <div class="report-card-meta">
-                        <span><i class="fa-solid fa-layer-group"></i> ${formatGroupBy(report.groupBy)}</span>
-                        <span><i class="fa-solid fa-wallet"></i> ${formatMoney(report.totalAmount, currentUser?.baseCurrency || 'USD')}</span>
-                        <span><i class="fa-solid fa-receipt"></i> ${report.expenseCount || 0} expense${report.expenseCount === 1 ? '' : 's'}</span>
-                    </div>
-                </div>
+                <div>${reportDetails(report)}</div>
                 <span class="report-card-date">${formatReportDate(report.createdAt)}</span>
             </div>
             <div class="report-card-actions">
@@ -127,7 +124,16 @@ function renderReportsListCards(reports) {
                 <button class="btn btn-danger btn-sm btn-icon report-list-action-desktop" title="Delete"
                         onclick="event.stopPropagation(); deleteReportFromList(${report.id})"><i class="fa-solid fa-trash"></i></button>
             </div>
-        </div>`).join('')}</div>`;
+        </div>`).join('')}</div>
+        <div class="reports-mobile-table-wrap">
+            <table class="reports-mobile-table">
+                <thead><tr><th scope="col">Report</th><th scope="col">Created</th></tr></thead>
+                <tbody>${reports.map(report => `<tr onclick="navigate('#/reports/${report.id}')">
+                    <td><a class="reports-mobile-link" href="#/reports/${report.id}" onclick="event.stopPropagation()">${reportDetails(report)}</a></td>
+                    <td class="report-card-date">${formatReportDate(report.createdAt)}</td>
+                </tr>`).join('')}</tbody>
+            </table>
+        </div>`;
 }
 
 async function renderReportDetail(app, reportId) {
@@ -271,7 +277,7 @@ async function renderReportDetail(app, reportId) {
 
         <div class="card">
             <div class="reports-list-header">
-                <h3 class="card-title"><i class="fa-solid fa-table"></i> Expenses in Report</h3>
+                <h3 class="card-title"><i class="fa-solid fa-table"></i> Expense Breakdown</h3>
                 <span class="reports-count">${report.expenses?.length || 0} rows</span>
             </div>
             <div id="reportExpensesBody"></div>
@@ -1055,7 +1061,6 @@ function closeReportDetailMenu() {
     const dd = document.getElementById('reportActionDropdown');
     if (dd) dd.style.display = 'none';
 }
-
 
 
 

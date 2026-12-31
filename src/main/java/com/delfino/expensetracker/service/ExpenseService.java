@@ -1,6 +1,7 @@
 package com.delfino.expensetracker.service;
 
 import com.delfino.expensetracker.exception.AiQuotaExceededException;
+import com.delfino.expensetracker.exception.ResourceNotFoundException;
 import com.delfino.expensetracker.model.AiUsageType;
 import com.delfino.expensetracker.model.Expense;
 import com.delfino.expensetracker.model.ExpenseItem;
@@ -14,6 +15,7 @@ import com.delfino.expensetracker.repository.ExpenseRepository;
 import com.delfino.expensetracker.repository.StoreRepository;
 import com.delfino.expensetracker.repository.UserRepository;
 import com.delfino.expensetracker.util.MoneyUtils;
+import com.delfino.expensetracker.util.ReceiptStorageUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,11 +23,14 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -262,6 +267,9 @@ public class ExpenseService {
         Expense original = expenseRepository.findByUrlId(urlId)
                 .orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
         if (original.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
+        if (original.getAttachments() != null && original.getAttachments().size() > 3) {
+            throw new IllegalArgumentException("Remove attachments until there are at most 3 before duplicating");
+        }
 
         Expense copy = new Expense();
         copy.setUserId(userId);
@@ -408,29 +416,132 @@ public class ExpenseService {
         return field != null && field.toLowerCase().contains(query);
     }
 
-    public String addAttachment(String urlId, String originalFilename, byte[] fileBytes) throws IOException {
-        Path attachDir = Path.of(dataDir, "attachments", urlId);
+    @Transactional(rollbackFor = IOException.class)
+    public String addAttachment(String urlId, long userId, String originalFilename, byte[] fileBytes) throws IOException {
+        Expense expense = getOwnedExpenseForUpdate(urlId, userId);
+        validateFilename(originalFilename);
+        if (fileBytes.length == 0) throw new IllegalArgumentException("Attachment must not be empty");
+        if (expense.getAttachments() == null) expense.setAttachments(new ArrayList<>());
+        if (expense.getAttachments().size() >= 3) throw new IllegalArgumentException("Maximum 3 attachments allowed");
+        if (expense.getAttachments().stream().anyMatch(path -> attachmentName(path).equals(originalFilename))) {
+            throw new IllegalArgumentException("An attachment with this filename already exists");
+        }
+        Path attachDir = Path.of(dataDir, "attachments", expense.getUrlId(), UUID.randomUUID().toString());
         Files.createDirectories(attachDir);
         Path filePath = attachDir.resolve(originalFilename);
-        Files.write(filePath, fileBytes);
-
-        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
-        if (expense.getAttachments() == null) expense.setAttachments(new ArrayList<>());
+        Files.createFile(filePath);
+        deleteOnRollback(filePath);
+        Files.write(filePath, fileBytes, StandardOpenOption.TRUNCATE_EXISTING);
         expense.getAttachments().add(filePath.toString());
         expense.setUpdatedAt(LocalDateTime.now());
         expenseRepository.save(expense);
         return filePath.toString();
     }
 
-    public void removeAttachment(String urlId, String filename) throws IOException {
-        Expense expense = expenseRepository.findByUrlId(urlId).orElseThrow(() -> new IllegalStateException(EXPENSE_NOT_FOUND));
-        Path attachDir = Path.of(dataDir, "attachments", urlId);
-        Path filePath = attachDir.resolve(filename);
-        Files.deleteIfExists(filePath);
-        if (expense.getAttachments() != null) {
-            expense.getAttachments().removeIf(a -> a.endsWith(filename));
-            expense.setUpdatedAt(LocalDateTime.now());
-            expenseRepository.save(expense);
+    @Transactional
+    public void removeAttachment(String urlId, long userId, String filename) {
+        Expense expense = getOwnedExpenseForUpdate(urlId, userId);
+        validateFilename(filename);
+        String path = expense.getAttachments().stream()
+                .filter(p -> attachmentName(p).equals(filename))
+                .findFirst().orElseThrow(() -> new ResourceNotFoundException("Attachment not found"));
+        expense.getAttachments().remove(path);
+        expense.setUpdatedAt(LocalDateTime.now());
+        expenseRepository.saveAndFlush(expense);
+        if (expenseRepository.countByAttachmentPath(path) == 0) {
+            deleteAfterCommit(ReceiptStorageUtils.resolveStoredPath(dataDir, path));
+        }
+    }
+
+    @Transactional(rollbackFor = IOException.class)
+    public void setManualReceipt(String urlId, long userId, byte[] bytes) throws IOException {
+        Expense expense = getOwnedManualExpenseForUpdate(urlId, userId);
+        String extension = receiptExtension(bytes);
+        String relative = ReceiptStorageUtils.buildRelativePath(userId, LocalDate.now(), UUID.randomUUID(), "receipt" + extension);
+        Path file = ReceiptStorageUtils.resolveStoredPath(dataDir, relative);
+        Files.createDirectories(file.getParent());
+        Files.createFile(file);
+        deleteOnRollback(file);
+        Files.write(file, bytes, StandardOpenOption.TRUNCATE_EXISTING);
+        expense.setImagePath(relative);
+        expense.setUpdatedAt(LocalDateTime.now());
+        expenseRepository.save(expense);
+    }
+
+    @Transactional
+    public void removeManualReceipt(String urlId, long userId) {
+        Expense expense = getOwnedManualExpenseForUpdate(urlId, userId);
+        expense.setImagePath(null);
+        expense.setUpdatedAt(LocalDateTime.now());
+        expenseRepository.save(expense);
+    }
+
+    private Expense getOwnedExpenseForUpdate(String urlId, long userId) {
+        Expense expense = expenseRepository.findByUrlIdForUpdate(urlId)
+                .orElseThrow(() -> new ResourceNotFoundException(EXPENSE_NOT_FOUND));
+        if (expense.getUserId() != userId) throw new AuthorizationDeniedException("Not authorized");
+        if (expense.isDeleted()) throw new ResourceNotFoundException(EXPENSE_NOT_FOUND);
+        return expense;
+    }
+
+    private Expense getOwnedManualExpenseForUpdate(String urlId, long userId) {
+        Expense expense = getOwnedExpenseForUpdate(urlId, userId);
+        if (expense.getType() != ExpenseType.MANUAL) {
+            throw new IllegalArgumentException("Receipt editing is only available for manual expenses");
+        }
+        return expense;
+    }
+
+    private static void validateFilename(String filename) {
+        if (filename == null || filename.isBlank() || filename.equals(".") || filename.equals("..")
+                || filename.contains("/") || filename.contains("\\")
+                || filename.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("Invalid attachment filename");
+        }
+    }
+
+    private static String attachmentName(String path) {
+        String normalized = path.replace('\\', '/');
+        return normalized.substring(normalized.lastIndexOf('/') + 1);
+    }
+
+    private static String receiptExtension(byte[] bytes) {
+        if (bytes.length >= 5 && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D'
+                && bytes[3] == 'F' && bytes[4] == '-') return ".pdf";
+        if (bytes.length >= 3 && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8
+                && bytes[2] == (byte) 0xff) return ".jpg";
+        if (bytes.length >= 8 && Arrays.equals(Arrays.copyOf(bytes, 8),
+                new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})) return ".png";
+        if (bytes.length >= 6 && (new String(bytes, 0, 6, java.nio.charset.StandardCharsets.US_ASCII).equals("GIF87a")
+                || new String(bytes, 0, 6, java.nio.charset.StandardCharsets.US_ASCII).equals("GIF89a"))) return ".gif";
+        if (bytes.length >= 12 && new String(bytes, 0, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("RIFF")
+                && new String(bytes, 8, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("WEBP")) return ".webp";
+        throw new IllegalArgumentException("Receipt must be a PDF, JPEG, PNG, GIF or WebP image");
+    }
+
+    private void deleteOnRollback(Path path) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) deleteFile(path);
+            }
+        });
+    }
+
+    private void deleteAfterCommit(Path path) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteFile(path);
+            }
+        });
+    }
+
+    private void deleteFile(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            log.warn("Could not delete file {}", path, e);
         }
     }
 

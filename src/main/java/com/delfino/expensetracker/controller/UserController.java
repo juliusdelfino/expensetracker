@@ -15,7 +15,9 @@ import com.delfino.expensetracker.repository.UserRepository;
 import com.delfino.expensetracker.service.AiUsageService;
 import com.delfino.expensetracker.service.SupportedCurrencyService;
 import com.delfino.expensetracker.service.UserAiSettingsService;
+import com.delfino.expensetracker.util.PasswordPolicy;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
@@ -86,6 +88,19 @@ public class UserController {
         User user = userRepository.findById(userId).orElse(null);
         if (user == null) return ResponseEntity.notFound().build();
 
+        if (body.password() != null && !body.password().isEmpty() && !PasswordPolicy.isValid(body.password())) {
+            return ResponseEntity.badRequest().body(new ErrorResponse(PasswordPolicy.MESSAGE));
+        }
+        if (body.username() != null) {
+            String username = body.username().trim();
+            if (username.isBlank() || username.length() > 100) {
+                return ResponseEntity.badRequest().body(new ErrorResponse("Username must be between 1 and 100 characters"));
+            }
+            if (userRepository.findByUsernameIgnoreCase(username).filter(existing -> existing.getId() != userId).isPresent()) {
+                return ResponseEntity.badRequest().body(new ErrorResponse("Username already exists"));
+            }
+            user.setUsername(username);
+        }
         if (body.email() != null) user.setEmail(body.email());
         if (body.phoneNumber() != null) user.setPhoneNumber(body.phoneNumber());
         if (body.baseCurrency() != null) {
@@ -107,11 +122,15 @@ public class UserController {
             }
             user.setAiModel(body.aiModel());
         }
-        if (body.password() != null && !body.password().isBlank()) {
+        if (body.password() != null && !body.password().isEmpty()) {
             user.setPasswordHash(passwordEncoder.encode(body.password()));
         }
         user.setUpdatedAt(LocalDateTime.now());
-        userRepository.save(user);
+        try {
+            userRepository.save(user);
+        } catch (DataIntegrityViolationException ex) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Profile update conflicts with existing data"));
+        }
 
         return ResponseEntity.ok(new MessageResponse("Profile updated"));
     }

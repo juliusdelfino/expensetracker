@@ -88,6 +88,10 @@ function getReceiptUrl(imagePath, options = {}) {
     return `/api/attachments/receipts/${userId}/${yearMonth}/${filename}`;
 }
 
+function escapeAttachmentText(value) {
+    return esc(String(value).replace(/&/g, '&amp;'));
+}
+
 async function loadExpenseDetail(id, options = {}) {
     const url = options.shared ? `/api/share/${id}/expense` : `/api/expenses/${id}`;
     return api(url, { noAuthRedirect: true });
@@ -299,12 +303,12 @@ function renderOwnerSharePanel(expenseUrlId, shareStatus) {
     </div>`;
 }
 
-function renderReceiptDetailsHeader(expenseId, isOwner, showScanToggle = false, isPdf = false, isProcessing) {
+function renderReceiptDetailsHeader(expenseId, isOwner, showScanToggle = false, isPdf = false, isProcessing, isManual = false) {
     return `<div class="card-title-row">
         <h3 class="card-title"><i class="fa-solid fa-receipt"></i> Receipt Details</h3>
         <div class="receipt-header-actions">
             ${showScanToggle ? `<button class="btn btn-outline btn-sm receipt-scan-toggle-btn" onclick="toggleScannedReceipt()">
-                <i class="fa-solid fa-${isPdf ? 'file-pdf' : 'image'}"></i> View Scan
+                <i class="fa-solid fa-${isPdf ? 'file-pdf' : 'image'}"></i> ${isManual ? 'View Receipt' : 'View Scan'}
             </button>` : ''}
             ${isOwner && !isProcessing ? `<div class="action-menu-wrap" id="receiptSectionMenuWrap">
                 <button class="btn btn-outline btn-sm btn-icon" onclick="toggleReceiptSectionMenu()" title="Receipt actions"><i class="fa-solid fa-ellipsis-vertical"></i></button>
@@ -597,21 +601,21 @@ async function renderExpenseDetail(app, id, options = {}) {
         return;
     }
 
-    if (isReceiptScan && !isProcessing && e.imagePath) {
+    if ((isReceiptScan || expenseType === 'MANUAL') && !isProcessing && e.imagePath) {
         const receiptUrl = getReceiptUrl(e.imagePath, resolvedOptions);
         const imgFilename = e.imagePath.replace(/\\/g, '/').split('/').pop();
         const ext = (imgFilename.split('.').pop() || '').toLowerCase();
         const isPdf = ext === 'pdf';
         html += `<div class="side-by-side">
             <div class="card receipt-details-card">
-                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf, isProcessing)}
+                ${renderReceiptDetailsHeader(id, isOwner, true, isPdf, isProcessing, expenseType === 'MANUAL')}
                 ${renderReceiptView(e, items, store, id, isOwner)}
             </div>
             <div class="card scanned-receipt-card">
                 <div class="card-title-row">
-                    <h3 class="card-title"><i class="fa-solid ${isPdf ? 'fa-file-pdf' : 'fa-image'}"></i> Scanned Receipt</h3>
+                    <h3 class="card-title"><i class="fa-solid ${isPdf ? 'fa-file-pdf' : 'fa-image'}"></i> ${isReceiptScan ? 'Scanned Receipt' : 'Receipt'}</h3>
                     <button class="btn btn-outline btn-sm receipt-scan-toggle-btn" onclick="toggleScannedReceipt()">
-                        <i class="fa-solid fa-eye-slash"></i> Hide Scan
+                        <i class="fa-solid fa-eye-slash"></i> ${isReceiptScan ? 'Hide Scan' : 'Hide Receipt'}
                     </button>
                 </div>
                 ${isPdf ? `
@@ -637,17 +641,18 @@ async function renderExpenseDetail(app, id, options = {}) {
             ${attachments.map(a => {
                 const fname = a.replace(/\\/g, '/').split('/').pop();
                 const attachmentUrl = resolvedOptions.shared && resolvedOptions.shareToken
-                    ? `/api/share/${resolvedOptions.shareToken}/receipts/${fname}`
-                    : `/api/attachments/${e.urlId}/${fname}`;
+                    ? `/api/share/${resolvedOptions.shareToken}/receipts/${encodeURIComponent(fname)}`
+                    : `/api/attachments/${e.urlId}/${encodeURIComponent(fname)}`;
                 return `<li>
-                    <a href="${attachmentUrl}" target="_blank"><i class="fa-solid fa-file"></i> ${fname}</a>
-                    ${isOwner ? `<button class="btn btn-danger btn-sm btn-icon" onclick="removeAttachment('${e.id}','${fname}')"><i class="fa-solid fa-xmark"></i></button>` : ''}
+                    <a href="${esc(attachmentUrl)}" target="_blank" rel="noopener"><i class="fa-solid fa-file"></i> ${escapeAttachmentText(fname)}</a>
+                    ${isOwner ? `<button type="button" class="btn btn-danger btn-sm btn-icon remove-attachment" data-filename="${escapeAttachmentText(fname)}" aria-label="Remove attachment"><i class="fa-solid fa-xmark"></i></button>` : ''}
                 </li>`;
             }).join('')}
         </ul>
         ${isOwner ? `<div style="margin-top:0.75rem">
-            <input type="file" id="newAttachment" multiple>
-            <button class="btn btn-outline btn-sm" onclick="uploadAttachments('${e.id}')"><i class="fa-solid fa-upload"></i> Upload</button>
+            <p class="text-light">${attachments.length} of 3 attachments (receipt is separate)</p>
+            <input type="file" id="newAttachment" multiple ${attachments.length >= 3 ? 'disabled' : ''}>
+            <button class="btn btn-outline btn-sm" onclick="uploadAttachments('${e.urlId}', ${attachments.length})" ${attachments.length >= 3 ? 'disabled' : ''}><i class="fa-solid fa-upload"></i> Upload</button>
         </div>` : ''}
     </div>`;
 
@@ -694,6 +699,9 @@ async function renderExpenseDetail(app, id, options = {}) {
     html += '</div>';
     app.innerHTML = html;
     initSimilarExpenseThumbs();
+    app.querySelectorAll('.remove-attachment').forEach(button => {
+        button.addEventListener('click', () => removeAttachment(e.urlId, button.dataset.filename));
+    });
 
     const editForm = document.getElementById('expenseEditForm');
     if (editForm) {
@@ -1027,20 +1035,36 @@ function expenseForm(e, id, isOwner = true) {
 }
 
 // --- Attachments ---
-async function uploadAttachments(expenseId) {
+async function uploadAttachments(expenseId, currentCount) {
     const files = document.getElementById('newAttachment').files;
-    for (let f of files) {
-        const fd = new FormData(); fd.append('file', f);
-        await api(`/api/expenses/${expenseId}/attachments`, { method: 'POST', body: fd });
+    if (!files.length) { toast('Select at least one attachment', 'error'); return; }
+    if (currentCount + files.length > 3) { toast('Maximum 3 attachments allowed', 'error'); return; }
+    try {
+        for (const f of files) {
+            const fd = new FormData(); fd.append('file', f);
+            const result = await apiResult(`/api/expenses/${expenseId}/attachments`, { method: 'POST', body: fd });
+            if (!result.ok) {
+                toast(esc(result.data?.error || 'Attachment upload failed'), 'error');
+                await renderExpenseDetail(document.getElementById('app'), expenseId);
+                return;
+            }
+        }
+        toast('Attachments uploaded', 'success');
+    } catch (error) {
+        toast('Attachment upload failed', 'error');
     }
-    toast('Attachments uploaded', 'success');
     renderExpenseDetail(document.getElementById('app'), expenseId);
 }
 
 async function removeAttachment(expenseId, filename) {
-    await api(`/api/expenses/${expenseId}/attachments/${filename}`, { method: 'DELETE' });
-    toast('Attachment removed', 'success');
-    renderExpenseDetail(document.getElementById('app'), expenseId);
+    try {
+        const result = await apiResult(`/api/expenses/${expenseId}/attachments/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+        if (!result.ok) { toast(esc(result.data?.error || 'Attachment removal failed'), 'error'); return; }
+        toast('Attachment removed', 'success');
+        renderExpenseDetail(document.getElementById('app'), expenseId);
+    } catch (error) {
+        toast('Attachment removal failed', 'error');
+    }
 }
 function toggleScannedReceipt() {
     const scanCard = document.querySelector('.scanned-receipt-card');
@@ -1107,10 +1131,13 @@ async function retryExpenseWithConfirm(id, status) {
 }
 
 async function duplicateExpenseFromDetail(id) {
-    const copy = await api(`/api/expenses/${id}/duplicate`, { method: 'POST' });
-    if (copy && copy.urlId) {
+    const result = await apiResult(`/api/expenses/${id}/duplicate`, { method: 'POST' });
+    const copy = result.data;
+    if (result.ok && copy?.urlId) {
         toast('Expense duplicated', 'success');
         navigate(`#/expenses/${copy.urlId}`);
+    } else {
+        toast(esc(copy?.error || 'Expense duplication failed'), 'error');
     }
 }
 
@@ -1128,4 +1155,3 @@ async function deleteExpense(id) {
 async function duplicateExpense(id) {
     return duplicateExpenseFromDetail(id);
 }
-

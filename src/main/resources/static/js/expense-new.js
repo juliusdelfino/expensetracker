@@ -35,6 +35,10 @@ function renderNewExpense(app, embedded = false) {
                         <label>Notes</label>
                         <textarea class="form-control" id="mNotes" maxlength="500" placeholder="What was this expense for?"></textarea>
                     </div>
+                    <div class="form-group">
+                        <label for="mReceiptFile">Receipt image or PDF (optional)</label>
+                        <input type="file" class="form-control" id="mReceiptFile" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf">
+                    </div>
                     <div class="expand-toggle" onclick="toggleNewExpenseDetails()">
                         <i class="fa-solid fa-chevron-down" id="expandIcon"></i> <span id="expandLabel">More details</span>
                     </div>
@@ -83,7 +87,7 @@ function renderNewExpense(app, embedded = false) {
                             </button>
                         </div>
                         <div class="form-group">
-                            <label>Attachments</label>
+                            <label>Attachments (maximum 3, separate from the receipt)</label>
                             <input type="file" class="form-control" id="mAttachments" multiple>
                         </div>
                     </div>
@@ -201,6 +205,11 @@ function renderNewExpense(app, embedded = false) {
 
     document.getElementById('manualForm').onsubmit = async (ev) => {
         ev.preventDefault();
+        const attachmentFiles = document.getElementById('mAttachments').files;
+        if (attachmentFiles.length > 3) {
+            toast('Maximum 3 attachments allowed', 'error');
+            return;
+        }
         commitPendingTag('mTagInput', window._newExpenseManualTags);
         const _n = new Date();
         const _localNow = new Date(_n - _n.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -226,16 +235,31 @@ function renderNewExpense(app, embedded = false) {
             if (window._newExpenseStore) {
                 await api(`/api/expenses/${saved.urlId}/store`, { method: 'PUT', body: window._newExpenseStore });
             }
-            // Upload attachments
-            const fileInput = document.getElementById('mAttachments');
-            if (fileInput) {
-                const files = fileInput.files;
-                for (let f of files) {
-                    const fd = new FormData(); fd.append('file', f);
-                    await api(`/api/expenses/${saved.urlId}/attachments`, { method: 'POST', body: fd });
+            let uploadError = false;
+            try {
+                const receipt = document.getElementById('mReceiptFile').files[0];
+                if (receipt) {
+                    const fd = new FormData(); fd.append('file', receipt);
+                    const result = await apiResult(`/api/expenses/${saved.urlId}/receipt`, { method: 'POST', body: fd });
+                    if (!result.ok) {
+                        toast(`Expense created, but receipt upload failed: ${esc(result.data?.error || 'Please retry on the expense page')}`, 'error');
+                        uploadError = true;
+                    }
                 }
+                for (const f of attachmentFiles) {
+                    const fd = new FormData(); fd.append('file', f);
+                    const result = await apiResult(`/api/expenses/${saved.urlId}/attachments`, { method: 'POST', body: fd });
+                    if (!result.ok) {
+                        toast(`Expense created, but attachment upload failed: ${esc(result.data?.error || 'Please retry on the expense page')}`, 'error');
+                        uploadError = true;
+                        break;
+                    }
+                }
+            } catch (error) {
+                toast('Expense created, but a file upload failed. Please retry on the expense page.', 'error');
+                uploadError = true;
             }
-            toast('Expense created!', 'success');
+            if (!uploadError) toast('Expense created!', 'success');
             navigate('#/expenses/' + saved.urlId);
         } else {
             toast('Failed to create expense', 'error');
@@ -1379,4 +1403,3 @@ function renderNewExpenseStorePreview() {
     const parts = [store.name, store.city, store.country].filter(Boolean);
     preview.innerHTML = `<span><i class="fa-solid fa-store" style="color:var(--primary); margin-right:0.35rem;"></i>${esc(parts.join(', '))}</span>`;
 }
-

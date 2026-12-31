@@ -217,12 +217,12 @@ class UserControllerTest extends BaseControllerTest {
         mockMvc.perform(put("/api/user/profile")
                         .session(session)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("password", "newpass"))))
+                        .content(objectMapper.writeValueAsString(Map.of("password", "Newpass1!"))))
                 .andExpect(status().isOk());
 
         // Verify new password is encoded and works
         User updated = userRepository.findByUsernameIgnoreCase("alice").orElseThrow();
-        assertThat(passwordEncoder.matches("newpass", updated.getPasswordHash())).isTrue();
+        assertThat(passwordEncoder.matches("Newpass1!", updated.getPasswordHash())).isTrue();
     }
 
     @Test
@@ -543,4 +543,3 @@ class UserControllerTest extends BaseControllerTest {
         assertThat(expenseItemRepository.findByExpenseIdAndDeletedFalse(expense.getId())).isEmpty();
     }
 }
-

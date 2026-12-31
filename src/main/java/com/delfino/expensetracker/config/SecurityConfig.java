@@ -4,6 +4,10 @@ import com.delfino.expensetracker.repository.UserRepository;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -46,7 +50,10 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http,
+            ObjectProvider<OAuth2AuthorizationRequestResolver> googleResolver,
+            ObjectProvider<AuthenticationSuccessHandler> googleSuccess,
+            ObjectProvider<AuthenticationFailureHandler> googleFailure) throws Exception {
         http
             .headers(headers -> headers
                 .frameOptions(HeadersConfigurer.FrameOptionsConfig::sameOrigin)
@@ -78,6 +85,13 @@ public class SecurityConfig {
                 })
             );
 
+        OAuth2AuthorizationRequestResolver resolver = googleResolver.getIfAvailable();
+        if (resolver != null) {
+            http.oauth2Login(oauth -> oauth
+                    .authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(resolver))
+                    .successHandler(googleSuccess.getObject())
+                    .failureHandler(googleFailure.getObject()));
+        }
         return http.build();
     }
 

@@ -8,15 +8,70 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 
 import java.util.Map;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class AuthControllerTest extends BaseControllerTest {
 
+    @Test
+    void googleDisabledAndUsernameCanBeChanged() throws Exception {
+        mockMvc.perform(get("/api/auth/google/status"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(false));
+        mockMvc.perform(post("/api/auth/google/start").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"agreed\":true}"))
+                .andExpect(status().isNotFound());
+        createTestUser("first", "pass");
+        createTestUser("taken", "pass");
+        MockHttpSession session = loginAs("first", "pass");
+        mockMvc.perform(put("/api/user/profile").session(session).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"TAKEN\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put("/api/user/profile").session(session).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-name\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/auth/me").session(session))
+                .andExpect(jsonPath("$.username").value("new-name"));
+    }
+
     // ---- /api/auth/register ----
+
+    @Test
+    void passwordPolicyAppliesToRegistrationAndProfileWithoutChangingExistingPasswords() throws Exception {
+        createTestUser("policy-user", "oldpass");
+        MockHttpSession session = loginAs("policy-user", "oldpass");
+        for (String password : List.of("Aa1!", "lowercase1!", "UPPERCASE1!", "NoDigits!", "NoSymbol1",
+                "A1!" + "x".repeat(70), "Aa1!" + "é".repeat(35))) {
+            mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("username", "new-user", "password", password))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(com.delfino.expensetracker.util.PasswordPolicy.MESSAGE));
+            mockMvc.perform(put("/api/user/profile").session(session).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("password", password, "email", "changed@example.com"))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(com.delfino.expensetracker.util.PasswordPolicy.MESSAGE));
+        }
+        mockMvc.perform(put("/api/user/profile").session(session).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"        \"}"))
+                .andExpect(status().isBadRequest());
+        User user = userRepository.findByUsernameIgnoreCase("policy-user").orElseThrow();
+        assertThat(passwordEncoder.matches("oldpass", user.getPasswordHash())).isTrue();
+        assertThat(user.getEmail()).isNotEqualTo("changed@example.com");
+        assertThat(userRepository.findByUsernameIgnoreCase("new-user")).isEmpty();
+    }
+
+    @Test
+    void passwordPolicyAllowsExactLengthAndUtf8ByteBoundaries() throws Exception {
+        for (String password : List.of("Abcdef1!", "Aa1!" + "x".repeat(68), "Aa1!" + "é".repeat(34))) {
+            mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("username", "user" + password.length(), "password", password))))
+                    .andExpect(status().isOk());
+        }
+    }
 
     @Test
     void register_success() throws Exception {
@@ -24,7 +79,7 @@ class AuthControllerTest extends BaseControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "username", "alice",
-                                "password", "secret123",
+                                "password", "Secret123!",
                                 "email", "alice@example.com",
                                 "baseCurrency", "USD"
                         ))))
@@ -41,7 +96,7 @@ class AuthControllerTest extends BaseControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "username", "bob",
-                                "password", "pass"
+                                "password", "Password1!"
                         ))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message").value("Registration successful"));
@@ -98,7 +153,7 @@ class AuthControllerTest extends BaseControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "username", "charlie",
-                                "password", "pass",
+                                "password", "Password1!",
                                 "baseCurrency", "INVALID"
                         ))))
                 .andExpect(status().isBadRequest())
@@ -193,4 +248,3 @@ class AuthControllerTest extends BaseControllerTest {
                 .andExpect(status().isUnauthorized());
     }
 }
-

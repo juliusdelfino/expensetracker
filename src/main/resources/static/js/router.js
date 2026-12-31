@@ -93,7 +93,7 @@ async function router() {
     if (typeof _stopExpenseDetailPolling === 'function') _stopExpenseDetailPolling();
     if (typeof resetExpenseDetailTransientUiState === 'function') resetExpenseDetailTransientUiState();
 
-    if (routeOnly === '#/login' || routeOnly === '#/register') {
+    if (routeOnly === '#/login' || routeOnly === '#/register' || routeOnly === '#/google-signup') {
         hideMobileUI();
         const authed = await tryCheckAuth();
         if (authed) {
@@ -101,7 +101,8 @@ async function router() {
             return;
         }
         if (routeOnly === '#/login') renderLogin(app);
-        else renderRegister(app);
+        else if (routeOnly === '#/register') renderRegister(app);
+        else await renderGoogleSignup(app);
         return;
     }
     if (routeOnly === '#/terms') { hideMobileUI(); document.getElementById('navbar').style.display = 'none'; renderTerms(app); return; }
@@ -263,4 +264,3 @@ function goToDashboard() {
         navigate('#/dashboard');
     }
 }
-

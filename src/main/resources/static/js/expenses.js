@@ -508,8 +508,10 @@ async function restoreExpense(id) {
     loadExpenses();
 }
 async function duplicateExpense(id) {
-    const copy = await api(`/api/expenses/${id}/duplicate`, { method: 'POST' });
-    if (copy && copy.id) { toast('Expense duplicated', 'success'); navigate('#/expenses/' + copy.urlId); }
+    const result = await apiResult(`/api/expenses/${id}/duplicate`, { method: 'POST' });
+    const copy = result.data;
+    if (result.ok && copy?.id) { toast('Expense duplicated', 'success'); navigate('#/expenses/' + copy.urlId); }
+    else toast(esc(copy?.error || 'Expense duplication failed'), 'error');
 }
 async function retryExpense(id) {
     await api(`/api/expenses/${id}/retry`, { method: 'POST' });
@@ -567,4 +569,3 @@ function collectExpenseQueryParams() {
     (_expFilters.storeName || []).forEach(s => params.append('storeName', s));
     return params;
 }
-
